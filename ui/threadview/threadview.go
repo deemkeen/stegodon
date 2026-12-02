@@ -919,13 +919,6 @@ func (m Model) View() tea.View {
 	return tea.NewView(s.String())
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 func formatTime(t time.Time) string {
 	duration := time.Since(t)
 

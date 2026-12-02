@@ -91,7 +91,7 @@ func VerifyRequest(req *http.Request, publicKeyPem string) (string, error) {
 	// Extract actor URI from keyId
 	// keyId is usually "https://example.com/users/alice#main-key"
 	// We want "https://example.com/users/alice"
-	actorURI := strings.Split(keyId, "#")[0]
+	actorURI, _, _ := strings.Cut(keyId, "#")
 
 	return actorURI, nil
 }
@@ -159,7 +159,7 @@ func ParsePublicKey(pemString string) (*rsa.PublicKey, error) {
 // signatureParams parses the key="value" pairs of a Signature header.
 func signatureParams(signature string) map[string]string {
 	params := make(map[string]string)
-	for _, part := range strings.Split(signature, ",") {
+	for part := range strings.SplitSeq(signature, ",") {
 		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok {
 			continue
@@ -177,7 +177,7 @@ func signedHeaders(signature string) map[string]bool {
 		list = "date"
 	}
 	covered := make(map[string]bool)
-	for _, h := range strings.Fields(strings.ToLower(list)) {
+	for h := range strings.FieldsSeq(strings.ToLower(list)) {
 		covered[h] = true
 	}
 	return covered
@@ -247,7 +247,7 @@ func verifyDigestHeader(header string, body []byte) error {
 		return errors.New("missing Digest header")
 	}
 	sum := sha256.Sum256(body)
-	for _, entry := range strings.Split(header, ",") {
+	for entry := range strings.SplitSeq(header, ",") {
 		algo, value, ok := strings.Cut(strings.TrimSpace(entry), "=")
 		if !ok || !strings.EqualFold(algo, "SHA-256") {
 			continue

@@ -2239,7 +2239,7 @@ func TestReadNotesByHashtag_Pagination(t *testing.T) {
 
 	// Create 5 notes with #golang
 	golangId, _ := db.CreateOrUpdateHashtag("golang")
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		noteId, _ := db.CreateNote(userId, "Note #golang")
 		db.LinkNoteHashtags(noteId, []int64{golangId})
 	}
@@ -2659,7 +2659,7 @@ func TestCountActivitiesByInReplyTo_Basic(t *testing.T) {
 	parentURI := "https://example.com/notes/parent"
 
 	// Create 3 activities that reply to the parent
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		activity := &domain.Activity{
 			Id:           uuid.New(),
 			ActivityURI:  "https://remote.example.com/activities/" + uuid.New().String(),

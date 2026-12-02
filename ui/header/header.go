@@ -2,6 +2,7 @@ package header
 
 import (
 	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -64,11 +65,11 @@ func GetHeaderStyle(acc *domain.Account, width int, unreadCount int) string {
 		if n < 0 {
 			n = 0
 		}
-		result := ""
+		var result strings.Builder
 		for i := 0; i < n; i++ {
-			result += " "
+			result.WriteString(" ")
 		}
-		return result
+		return result.String()
 	}
 
 	// Build leftText - we'll use raw ANSI codes for the badge to avoid breaking the background

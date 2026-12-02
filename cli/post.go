@@ -117,7 +117,7 @@ func (h *Handler) handlePost(args []string) error {
 	storedMessage := html.EscapeString(message)
 
 	// Create the note
-	var noteId interface{}
+	var noteId any
 	var err error
 	if inReplyToURI != "" {
 		noteId, err = h.db.CreateNoteWithReply(h.account.Id, storedMessage, inReplyToURI)

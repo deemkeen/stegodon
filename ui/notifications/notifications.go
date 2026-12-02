@@ -394,10 +394,7 @@ func (m Model) View() tea.View {
 	// Calculate visible range
 	itemsPerPage := common.DefaultItemsPerPage
 	start := m.Offset
-	end := start + itemsPerPage
-	if end > len(m.Notifications) {
-		end = len(m.Notifications)
-	}
+	end := min(start+itemsPerPage, len(m.Notifications))
 
 	// Render notifications
 	for i := start; i < end; i++ {

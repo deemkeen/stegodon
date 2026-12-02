@@ -245,10 +245,7 @@ func (m Model) View() tea.View {
 	// Render results with pagination
 	itemsPerPage := m.itemsPerPage()
 	start := m.Offset
-	end := start + itemsPerPage
-	if end > len(m.Results) {
-		end = len(m.Results)
-	}
+	end := min(start+itemsPerPage, len(m.Results))
 
 	for i := start; i < end; i++ {
 		result := m.Results[i]

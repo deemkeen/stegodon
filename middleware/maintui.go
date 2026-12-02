@@ -78,40 +78,40 @@ type dbWrapper struct {
 	db *db.DB
 }
 
-func (w *dbWrapper) CreateNote(userId interface{}, message string) (interface{}, error) {
+func (w *dbWrapper) CreateNote(userId any, message string) (any, error) {
 	return w.db.CreateNote(userId.(uuid.UUID), message)
 }
 
-func (w *dbWrapper) CreateNoteWithReply(userId interface{}, message string, inReplyToURI string) (interface{}, error) {
+func (w *dbWrapper) CreateNoteWithReply(userId any, message string, inReplyToURI string) (any, error) {
 	return w.db.CreateNoteWithReply(userId.(uuid.UUID), message, inReplyToURI)
 }
 
-func (w *dbWrapper) ReadNoteIdWithReplyInfo(id interface{}) (error, *domain.Note) {
+func (w *dbWrapper) ReadNoteIdWithReplyInfo(id any) (error, *domain.Note) {
 	return w.db.ReadNoteIdWithReplyInfo(id.(uuid.UUID))
 }
 
-func (w *dbWrapper) ReadHomeTimelinePosts(accountId interface{}, limit int) (error, *[]domain.HomePost) {
+func (w *dbWrapper) ReadHomeTimelinePosts(accountId any, limit int) (error, *[]domain.HomePost) {
 	return w.db.ReadHomeTimelinePosts(accountId.(uuid.UUID), limit)
 }
 
-func (w *dbWrapper) ReadNotificationsByAccountId(accountId interface{}, limit int) (error, *[]domain.Notification) {
+func (w *dbWrapper) ReadNotificationsByAccountId(accountId any, limit int) (error, *[]domain.Notification) {
 	return w.db.ReadNotificationsByAccountId(accountId.(uuid.UUID), limit)
 }
 
-func (w *dbWrapper) CountUnreadNotifications(accountId interface{}) (int, error) {
+func (w *dbWrapper) CountUnreadNotifications(accountId any) (int, error) {
 	return w.db.ReadUnreadNotificationCount(accountId.(uuid.UUID))
 }
 
-func (w *dbWrapper) DeleteAllNotifications(accountId interface{}) error {
+func (w *dbWrapper) DeleteAllNotifications(accountId any) error {
 	return w.db.DeleteAllNotifications(accountId.(uuid.UUID))
 }
 
 // Note/Activity lookups for like/boost
-func (w *dbWrapper) ReadNoteId(id interface{}) (error, *domain.Note) {
+func (w *dbWrapper) ReadNoteId(id any) (error, *domain.Note) {
 	return w.db.ReadNoteId(id.(uuid.UUID))
 }
 
-func (w *dbWrapper) ReadActivityById(id interface{}) (error, *domain.Activity) {
+func (w *dbWrapper) ReadActivityById(id any) (error, *domain.Activity) {
 	return w.db.ReadActivityById(id.(uuid.UUID))
 }
 
@@ -120,11 +120,11 @@ func (w *dbWrapper) ReadAccByUsername(username string) (error, *domain.Account) 
 }
 
 // Like operations
-func (w *dbWrapper) HasLike(accountId, noteId interface{}) (bool, error) {
+func (w *dbWrapper) HasLike(accountId, noteId any) (bool, error) {
 	return w.db.HasLike(accountId.(uuid.UUID), noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) HasLikeByObjectURI(accountId interface{}, objectURI string) (bool, error) {
+func (w *dbWrapper) HasLikeByObjectURI(accountId any, objectURI string) (bool, error) {
 	return w.db.HasLikeByObjectURI(accountId.(uuid.UUID), objectURI)
 }
 
@@ -136,19 +136,19 @@ func (w *dbWrapper) CreateLikeByObjectURI(like *domain.Like, objectURI string) e
 	return w.db.CreateLikeByObjectURI(like, objectURI)
 }
 
-func (w *dbWrapper) DeleteLikeByAccountAndNote(accountId, noteId interface{}) error {
+func (w *dbWrapper) DeleteLikeByAccountAndNote(accountId, noteId any) error {
 	return w.db.DeleteLikeByAccountAndNote(accountId.(uuid.UUID), noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) DeleteLikeByAccountAndObjectURI(accountId interface{}, objectURI string) error {
+func (w *dbWrapper) DeleteLikeByAccountAndObjectURI(accountId any, objectURI string) error {
 	return w.db.DeleteLikeByAccountAndObjectURI(accountId.(uuid.UUID), objectURI)
 }
 
-func (w *dbWrapper) IncrementLikeCountByNoteId(noteId interface{}) error {
+func (w *dbWrapper) IncrementLikeCountByNoteId(noteId any) error {
 	return w.db.IncrementLikeCountByNoteId(noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) DecrementLikeCountByNoteId(noteId interface{}) error {
+func (w *dbWrapper) DecrementLikeCountByNoteId(noteId any) error {
 	return w.db.DecrementLikeCountByNoteId(noteId.(uuid.UUID))
 }
 
@@ -160,11 +160,11 @@ func (w *dbWrapper) DecrementLikeCountByObjectURI(objectURI string) error {
 	return w.db.DecrementLikeCountByObjectURI(objectURI)
 }
 
-func (w *dbWrapper) ReadLikeByAccountAndNote(accountId, noteId interface{}) (error, *domain.Like) {
+func (w *dbWrapper) ReadLikeByAccountAndNote(accountId, noteId any) (error, *domain.Like) {
 	return w.db.ReadLikeByAccountAndNote(accountId.(uuid.UUID), noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) ReadLikeByAccountAndObjectURI(accountId interface{}, objectURI string) (error, *domain.Like) {
+func (w *dbWrapper) ReadLikeByAccountAndObjectURI(accountId any, objectURI string) (error, *domain.Like) {
 	return w.db.ReadLikeByAccountAndObjectURI(accountId.(uuid.UUID), objectURI)
 }
 
@@ -173,11 +173,11 @@ func (w *dbWrapper) CreateNotification(notification *domain.Notification) error 
 }
 
 // Boost operations
-func (w *dbWrapper) HasBoost(accountId, noteId interface{}) (bool, error) {
+func (w *dbWrapper) HasBoost(accountId, noteId any) (bool, error) {
 	return w.db.HasBoost(accountId.(uuid.UUID), noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) HasBoostByObjectURI(accountId interface{}, objectURI string) (bool, error) {
+func (w *dbWrapper) HasBoostByObjectURI(accountId any, objectURI string) (bool, error) {
 	return w.db.HasBoostByObjectURI(accountId.(uuid.UUID), objectURI)
 }
 
@@ -189,19 +189,19 @@ func (w *dbWrapper) CreateBoostByObjectURI(boost *domain.Boost, objectURI string
 	return w.db.CreateBoostByObjectURI(boost, objectURI)
 }
 
-func (w *dbWrapper) DeleteBoostByAccountAndNote(accountId, noteId interface{}) error {
+func (w *dbWrapper) DeleteBoostByAccountAndNote(accountId, noteId any) error {
 	return w.db.DeleteBoostByAccountAndNote(accountId.(uuid.UUID), noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) DeleteBoostByAccountAndObjectURI(accountId interface{}, objectURI string) error {
+func (w *dbWrapper) DeleteBoostByAccountAndObjectURI(accountId any, objectURI string) error {
 	return w.db.DeleteBoostByAccountAndObjectURI(accountId.(uuid.UUID), objectURI)
 }
 
-func (w *dbWrapper) IncrementBoostCountByNoteId(noteId interface{}) error {
+func (w *dbWrapper) IncrementBoostCountByNoteId(noteId any) error {
 	return w.db.IncrementBoostCountByNoteId(noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) DecrementBoostCountByNoteId(noteId interface{}) error {
+func (w *dbWrapper) DecrementBoostCountByNoteId(noteId any) error {
 	return w.db.DecrementBoostCountByNoteId(noteId.(uuid.UUID))
 }
 
@@ -213,11 +213,11 @@ func (w *dbWrapper) DecrementBoostCountByObjectURI(objectURI string) error {
 	return w.db.DecrementBoostCountByObjectURI(objectURI)
 }
 
-func (w *dbWrapper) ReadBoostByAccountAndNote(accountId, noteId interface{}) (error, *domain.Boost) {
+func (w *dbWrapper) ReadBoostByAccountAndNote(accountId, noteId any) (error, *domain.Boost) {
 	return w.db.ReadBoostByAccountAndNote(accountId.(uuid.UUID), noteId.(uuid.UUID))
 }
 
-func (w *dbWrapper) ReadBoostByAccountAndObjectURI(accountId interface{}, objectURI string) (error, *domain.Boost) {
+func (w *dbWrapper) ReadBoostByAccountAndObjectURI(accountId any, objectURI string) (error, *domain.Boost) {
 	return w.db.ReadBoostByAccountAndObjectURI(accountId.(uuid.UUID), objectURI)
 }
 
@@ -226,19 +226,19 @@ func (w *dbWrapper) ReadRemoteAccountByActorURI(actorURI string) (error, *domain
 	return w.db.ReadRemoteAccountByActorURI(actorURI)
 }
 
-func (w *dbWrapper) ReadFollowByAccountIds(accountId, targetAccountId interface{}) (error, *domain.Follow) {
+func (w *dbWrapper) ReadFollowByAccountIds(accountId, targetAccountId any) (error, *domain.Follow) {
 	return w.db.ReadFollowByAccountIds(accountId.(uuid.UUID), targetAccountId.(uuid.UUID))
 }
 
-func (w *dbWrapper) CreateLocalFollow(followerAccountId, targetAccountId interface{}) error {
+func (w *dbWrapper) CreateLocalFollow(followerAccountId, targetAccountId any) error {
 	return w.db.CreateLocalFollow(followerAccountId.(uuid.UUID), targetAccountId.(uuid.UUID))
 }
 
-func (w *dbWrapper) DeleteLocalFollow(followerAccountId, targetAccountId interface{}) error {
+func (w *dbWrapper) DeleteLocalFollow(followerAccountId, targetAccountId any) error {
 	return w.db.DeleteLocalFollow(followerAccountId.(uuid.UUID), targetAccountId.(uuid.UUID))
 }
 
-func (w *dbWrapper) IsFollowingLocal(followerAccountId, targetAccountId interface{}) (bool, error) {
+func (w *dbWrapper) IsFollowingLocal(followerAccountId, targetAccountId any) (bool, error) {
 	return w.db.IsFollowingLocal(followerAccountId.(uuid.UUID), targetAccountId.(uuid.UUID))
 }
 
@@ -246,6 +246,6 @@ func (w *dbWrapper) DeleteFollowByURI(uri string) error {
 	return w.db.DeleteFollowByURI(uri)
 }
 
-func (w *dbWrapper) ReadAccById(id interface{}) (error, *domain.Account) {
+func (w *dbWrapper) ReadAccById(id any) (error, *domain.Account) {
 	return w.db.ReadAccById(id.(uuid.UUID))
 }

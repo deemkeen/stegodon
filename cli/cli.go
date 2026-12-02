@@ -17,56 +17,56 @@ type Session interface {
 
 // Database interface for CLI operations
 type Database interface {
-	CreateNote(userId interface{}, message string) (interface{}, error)
-	CreateNoteWithReply(userId interface{}, message string, inReplyToURI string) (interface{}, error)
-	ReadNoteIdWithReplyInfo(id interface{}) (error, *domain.Note)
-	ReadHomeTimelinePosts(accountId interface{}, limit int) (error, *[]domain.HomePost)
-	ReadNotificationsByAccountId(accountId interface{}, limit int) (error, *[]domain.Notification)
-	CountUnreadNotifications(accountId interface{}) (int, error)
-	DeleteAllNotifications(accountId interface{}) error
+	CreateNote(userId any, message string) (any, error)
+	CreateNoteWithReply(userId any, message string, inReplyToURI string) (any, error)
+	ReadNoteIdWithReplyInfo(id any) (error, *domain.Note)
+	ReadHomeTimelinePosts(accountId any, limit int) (error, *[]domain.HomePost)
+	ReadNotificationsByAccountId(accountId any, limit int) (error, *[]domain.Notification)
+	CountUnreadNotifications(accountId any) (int, error)
+	DeleteAllNotifications(accountId any) error
 
 	// Note/Activity lookups for like/boost
-	ReadNoteId(id interface{}) (error, *domain.Note)
-	ReadActivityById(id interface{}) (error, *domain.Activity)
+	ReadNoteId(id any) (error, *domain.Note)
+	ReadActivityById(id any) (error, *domain.Activity)
 	ReadAccByUsername(username string) (error, *domain.Account)
 
 	// Like operations
-	HasLike(accountId, noteId interface{}) (bool, error)
-	HasLikeByObjectURI(accountId interface{}, objectURI string) (bool, error)
+	HasLike(accountId, noteId any) (bool, error)
+	HasLikeByObjectURI(accountId any, objectURI string) (bool, error)
 	CreateLike(like *domain.Like) error
 	CreateLikeByObjectURI(like *domain.Like, objectURI string) error
-	DeleteLikeByAccountAndNote(accountId, noteId interface{}) error
-	DeleteLikeByAccountAndObjectURI(accountId interface{}, objectURI string) error
-	IncrementLikeCountByNoteId(noteId interface{}) error
-	DecrementLikeCountByNoteId(noteId interface{}) error
+	DeleteLikeByAccountAndNote(accountId, noteId any) error
+	DeleteLikeByAccountAndObjectURI(accountId any, objectURI string) error
+	IncrementLikeCountByNoteId(noteId any) error
+	DecrementLikeCountByNoteId(noteId any) error
 	IncrementLikeCountByObjectURI(objectURI string) error
 	DecrementLikeCountByObjectURI(objectURI string) error
-	ReadLikeByAccountAndNote(accountId, noteId interface{}) (error, *domain.Like)
-	ReadLikeByAccountAndObjectURI(accountId interface{}, objectURI string) (error, *domain.Like)
+	ReadLikeByAccountAndNote(accountId, noteId any) (error, *domain.Like)
+	ReadLikeByAccountAndObjectURI(accountId any, objectURI string) (error, *domain.Like)
 	CreateNotification(notification *domain.Notification) error
 
 	// Boost operations
-	HasBoost(accountId, noteId interface{}) (bool, error)
-	HasBoostByObjectURI(accountId interface{}, objectURI string) (bool, error)
+	HasBoost(accountId, noteId any) (bool, error)
+	HasBoostByObjectURI(accountId any, objectURI string) (bool, error)
 	CreateBoost(boost *domain.Boost) error
 	CreateBoostByObjectURI(boost *domain.Boost, objectURI string) error
-	DeleteBoostByAccountAndNote(accountId, noteId interface{}) error
-	DeleteBoostByAccountAndObjectURI(accountId interface{}, objectURI string) error
-	IncrementBoostCountByNoteId(noteId interface{}) error
-	DecrementBoostCountByNoteId(noteId interface{}) error
+	DeleteBoostByAccountAndNote(accountId, noteId any) error
+	DeleteBoostByAccountAndObjectURI(accountId any, objectURI string) error
+	IncrementBoostCountByNoteId(noteId any) error
+	DecrementBoostCountByNoteId(noteId any) error
 	IncrementBoostCountByObjectURI(objectURI string) error
 	DecrementBoostCountByObjectURI(objectURI string) error
-	ReadBoostByAccountAndNote(accountId, noteId interface{}) (error, *domain.Boost)
-	ReadBoostByAccountAndObjectURI(accountId interface{}, objectURI string) (error, *domain.Boost)
+	ReadBoostByAccountAndNote(accountId, noteId any) (error, *domain.Boost)
+	ReadBoostByAccountAndObjectURI(accountId any, objectURI string) (error, *domain.Boost)
 
 	// Follow operations
 	ReadRemoteAccountByActorURI(actorURI string) (error, *domain.RemoteAccount)
-	ReadFollowByAccountIds(accountId, targetAccountId interface{}) (error, *domain.Follow)
-	CreateLocalFollow(followerAccountId, targetAccountId interface{}) error
-	DeleteLocalFollow(followerAccountId, targetAccountId interface{}) error
-	IsFollowingLocal(followerAccountId, targetAccountId interface{}) (bool, error)
+	ReadFollowByAccountIds(accountId, targetAccountId any) (error, *domain.Follow)
+	CreateLocalFollow(followerAccountId, targetAccountId any) error
+	DeleteLocalFollow(followerAccountId, targetAccountId any) error
+	IsFollowingLocal(followerAccountId, targetAccountId any) (bool, error)
 	DeleteFollowByURI(uri string) error
-	ReadAccById(id interface{}) (error, *domain.Account)
+	ReadAccById(id any) (error, *domain.Account)
 }
 
 // Handler processes CLI commands

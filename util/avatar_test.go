@@ -32,8 +32,8 @@ func TestRenderImageToHalfBlocks_1x2(t *testing.T) {
 func TestRenderImageToHalfBlocks_MultiRow(t *testing.T) {
 	// Create a 2x4 image (should render as 2 cols x 2 rows of characters)
 	img := image.NewRGBA(image.Rect(0, 0, 2, 4))
-	for y := 0; y < 4; y++ {
-		for x := 0; x < 2; x++ {
+	for y := range 4 {
+		for x := range 2 {
 			img.Set(x, y, color.RGBA{100, 150, 200, 255})
 		}
 	}

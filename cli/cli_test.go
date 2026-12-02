@@ -70,7 +70,7 @@ type mockDatabase struct {
 	localAccounts map[string]*domain.Account
 }
 
-func (m *mockDatabase) CreateNote(userId interface{}, message string) (interface{}, error) {
+func (m *mockDatabase) CreateNote(userId any, message string) (any, error) {
 	if m.createError != nil {
 		return nil, m.createError
 	}
@@ -81,7 +81,7 @@ func (m *mockDatabase) CreateNote(userId interface{}, message string) (interface
 	return m.createdNoteID, nil
 }
 
-func (m *mockDatabase) CreateNoteWithReply(userId interface{}, message string, inReplyToURI string) (interface{}, error) {
+func (m *mockDatabase) CreateNoteWithReply(userId any, message string, inReplyToURI string) (any, error) {
 	if m.createError != nil {
 		return nil, m.createError
 	}
@@ -93,14 +93,14 @@ func (m *mockDatabase) CreateNoteWithReply(userId interface{}, message string, i
 	return m.createdNoteID, nil
 }
 
-func (m *mockDatabase) ReadNoteIdWithReplyInfo(id interface{}) (error, *domain.Note) {
+func (m *mockDatabase) ReadNoteIdWithReplyInfo(id any) (error, *domain.Note) {
 	if m.note != nil {
 		return nil, m.note
 	}
 	return fmt.Errorf("note not found"), nil
 }
 
-func (m *mockDatabase) ReadHomeTimelinePosts(accountId interface{}, limit int) (error, *[]domain.HomePost) {
+func (m *mockDatabase) ReadHomeTimelinePosts(accountId any, limit int) (error, *[]domain.HomePost) {
 	posts := m.notes
 	if len(posts) > limit {
 		posts = posts[:limit]
@@ -108,7 +108,7 @@ func (m *mockDatabase) ReadHomeTimelinePosts(accountId interface{}, limit int) (
 	return nil, &posts
 }
 
-func (m *mockDatabase) ReadNotificationsByAccountId(accountId interface{}, limit int) (error, *[]domain.Notification) {
+func (m *mockDatabase) ReadNotificationsByAccountId(accountId any, limit int) (error, *[]domain.Notification) {
 	notifs := m.notifications
 	if len(notifs) > limit {
 		notifs = notifs[:limit]
@@ -116,24 +116,24 @@ func (m *mockDatabase) ReadNotificationsByAccountId(accountId interface{}, limit
 	return nil, &notifs
 }
 
-func (m *mockDatabase) CountUnreadNotifications(accountId interface{}) (int, error) {
+func (m *mockDatabase) CountUnreadNotifications(accountId any) (int, error) {
 	return m.unreadCount, nil
 }
 
-func (m *mockDatabase) DeleteAllNotifications(accountId interface{}) error {
+func (m *mockDatabase) DeleteAllNotifications(accountId any) error {
 	m.deleteAllCalled = true
 	return m.deleteAllError
 }
 
 // Note/Activity lookups for like/boost
-func (m *mockDatabase) ReadNoteId(id interface{}) (error, *domain.Note) {
+func (m *mockDatabase) ReadNoteId(id any) (error, *domain.Note) {
 	if m.note != nil {
 		return nil, m.note
 	}
 	return fmt.Errorf("note not found"), nil
 }
 
-func (m *mockDatabase) ReadActivityById(id interface{}) (error, *domain.Activity) {
+func (m *mockDatabase) ReadActivityById(id any) (error, *domain.Activity) {
 	if m.activity != nil {
 		return nil, m.activity
 	}
@@ -145,11 +145,11 @@ func (m *mockDatabase) ReadAccByUsername(username string) (error, *domain.Accoun
 }
 
 // Like operations
-func (m *mockDatabase) HasLike(accountId, noteId interface{}) (bool, error) {
+func (m *mockDatabase) HasLike(accountId, noteId any) (bool, error) {
 	return m.hasLike, m.likeError
 }
 
-func (m *mockDatabase) HasLikeByObjectURI(accountId interface{}, objectURI string) (bool, error) {
+func (m *mockDatabase) HasLikeByObjectURI(accountId any, objectURI string) (bool, error) {
 	return m.hasLike, m.likeError
 }
 
@@ -163,21 +163,21 @@ func (m *mockDatabase) CreateLikeByObjectURI(like *domain.Like, objectURI string
 	return m.likeError
 }
 
-func (m *mockDatabase) DeleteLikeByAccountAndNote(accountId, noteId interface{}) error {
+func (m *mockDatabase) DeleteLikeByAccountAndNote(accountId, noteId any) error {
 	m.likeDeleted = true
 	return m.likeError
 }
 
-func (m *mockDatabase) DeleteLikeByAccountAndObjectURI(accountId interface{}, objectURI string) error {
+func (m *mockDatabase) DeleteLikeByAccountAndObjectURI(accountId any, objectURI string) error {
 	m.likeDeleted = true
 	return m.likeError
 }
 
-func (m *mockDatabase) IncrementLikeCountByNoteId(noteId interface{}) error {
+func (m *mockDatabase) IncrementLikeCountByNoteId(noteId any) error {
 	return nil
 }
 
-func (m *mockDatabase) DecrementLikeCountByNoteId(noteId interface{}) error {
+func (m *mockDatabase) DecrementLikeCountByNoteId(noteId any) error {
 	return nil
 }
 
@@ -189,14 +189,14 @@ func (m *mockDatabase) DecrementLikeCountByObjectURI(objectURI string) error {
 	return nil
 }
 
-func (m *mockDatabase) ReadLikeByAccountAndNote(accountId, noteId interface{}) (error, *domain.Like) {
+func (m *mockDatabase) ReadLikeByAccountAndNote(accountId, noteId any) (error, *domain.Like) {
 	if m.like != nil {
 		return nil, m.like
 	}
 	return nil, &domain.Like{Id: uuid.New(), URI: "https://example.com/likes/1"}
 }
 
-func (m *mockDatabase) ReadLikeByAccountAndObjectURI(accountId interface{}, objectURI string) (error, *domain.Like) {
+func (m *mockDatabase) ReadLikeByAccountAndObjectURI(accountId any, objectURI string) (error, *domain.Like) {
 	if m.like != nil {
 		return nil, m.like
 	}
@@ -208,11 +208,11 @@ func (m *mockDatabase) CreateNotification(notification *domain.Notification) err
 }
 
 // Boost operations
-func (m *mockDatabase) HasBoost(accountId, noteId interface{}) (bool, error) {
+func (m *mockDatabase) HasBoost(accountId, noteId any) (bool, error) {
 	return m.hasBoost, m.boostError
 }
 
-func (m *mockDatabase) HasBoostByObjectURI(accountId interface{}, objectURI string) (bool, error) {
+func (m *mockDatabase) HasBoostByObjectURI(accountId any, objectURI string) (bool, error) {
 	return m.hasBoost, m.boostError
 }
 
@@ -226,21 +226,21 @@ func (m *mockDatabase) CreateBoostByObjectURI(boost *domain.Boost, objectURI str
 	return m.boostError
 }
 
-func (m *mockDatabase) DeleteBoostByAccountAndNote(accountId, noteId interface{}) error {
+func (m *mockDatabase) DeleteBoostByAccountAndNote(accountId, noteId any) error {
 	m.boostDeleted = true
 	return m.boostError
 }
 
-func (m *mockDatabase) DeleteBoostByAccountAndObjectURI(accountId interface{}, objectURI string) error {
+func (m *mockDatabase) DeleteBoostByAccountAndObjectURI(accountId any, objectURI string) error {
 	m.boostDeleted = true
 	return m.boostError
 }
 
-func (m *mockDatabase) IncrementBoostCountByNoteId(noteId interface{}) error {
+func (m *mockDatabase) IncrementBoostCountByNoteId(noteId any) error {
 	return nil
 }
 
-func (m *mockDatabase) DecrementBoostCountByNoteId(noteId interface{}) error {
+func (m *mockDatabase) DecrementBoostCountByNoteId(noteId any) error {
 	return nil
 }
 
@@ -252,14 +252,14 @@ func (m *mockDatabase) DecrementBoostCountByObjectURI(objectURI string) error {
 	return nil
 }
 
-func (m *mockDatabase) ReadBoostByAccountAndNote(accountId, noteId interface{}) (error, *domain.Boost) {
+func (m *mockDatabase) ReadBoostByAccountAndNote(accountId, noteId any) (error, *domain.Boost) {
 	if m.boost != nil {
 		return nil, m.boost
 	}
 	return nil, &domain.Boost{Id: uuid.New(), URI: "https://example.com/boosts/1"}
 }
 
-func (m *mockDatabase) ReadBoostByAccountAndObjectURI(accountId interface{}, objectURI string) (error, *domain.Boost) {
+func (m *mockDatabase) ReadBoostByAccountAndObjectURI(accountId any, objectURI string) (error, *domain.Boost) {
 	if m.boost != nil {
 		return nil, m.boost
 	}
@@ -274,24 +274,24 @@ func (m *mockDatabase) ReadRemoteAccountByActorURI(actorURI string) (error, *dom
 	return nil, nil
 }
 
-func (m *mockDatabase) ReadFollowByAccountIds(accountId, targetAccountId interface{}) (error, *domain.Follow) {
+func (m *mockDatabase) ReadFollowByAccountIds(accountId, targetAccountId any) (error, *domain.Follow) {
 	if m.follow != nil {
 		return nil, m.follow
 	}
 	return fmt.Errorf("not found"), nil
 }
 
-func (m *mockDatabase) CreateLocalFollow(followerAccountId, targetAccountId interface{}) error {
+func (m *mockDatabase) CreateLocalFollow(followerAccountId, targetAccountId any) error {
 	m.followCreated = true
 	return m.followError
 }
 
-func (m *mockDatabase) DeleteLocalFollow(followerAccountId, targetAccountId interface{}) error {
+func (m *mockDatabase) DeleteLocalFollow(followerAccountId, targetAccountId any) error {
 	m.followDeleted = true
 	return m.followError
 }
 
-func (m *mockDatabase) IsFollowingLocal(followerAccountId, targetAccountId interface{}) (bool, error) {
+func (m *mockDatabase) IsFollowingLocal(followerAccountId, targetAccountId any) (bool, error) {
 	return m.isFollowing, m.followError
 }
 
@@ -300,7 +300,7 @@ func (m *mockDatabase) DeleteFollowByURI(uri string) error {
 	return m.followError
 }
 
-func (m *mockDatabase) ReadAccById(id interface{}) (error, *domain.Account) {
+func (m *mockDatabase) ReadAccById(id any) (error, *domain.Account) {
 	return nil, &domain.Account{Id: id.(uuid.UUID), Username: "testuser"}
 }
 

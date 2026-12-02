@@ -723,10 +723,10 @@ func TestView_ParentNotIndented(t *testing.T) {
 	m.Offset = -1
 
 	view := m.View()
-	lines := strings.Split(view.Content, "\n")
+	lines := strings.SplitSeq(view.Content, "\n")
 
 	// Find the parent author line
-	for _, line := range lines {
+	for line := range lines {
 		if strings.Contains(line, "parent_author_unique") {
 			// Parent should NOT start with the 4-space indent
 			if strings.HasPrefix(line, "    ") && strings.Contains(line, "parent_author_unique") {

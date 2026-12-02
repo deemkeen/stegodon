@@ -414,10 +414,7 @@ func (m Model) viewLocalProfile(contentWidth int) string {
 
 	// Compose avatar + header text
 	if m.AvatarRendered != "" {
-		textWidth := contentWidth - avatarCols - 3
-		if textWidth < 20 {
-			textWidth = 20
-		}
+		textWidth := max(contentWidth-avatarCols-3, 20)
 		constrainedHeader := lipgloss.NewStyle().Width(textWidth).Render(headerText.String())
 		s.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, m.AvatarRendered, "   ", constrainedHeader))
 	} else {
@@ -541,10 +538,7 @@ func (m Model) viewRemoteProfile(contentWidth int) string {
 
 	// Compose avatar + header text
 	if m.AvatarRendered != "" {
-		textWidth := contentWidth - avatarCols - 3
-		if textWidth < 20 {
-			textWidth = 20
-		}
+		textWidth := max(contentWidth-avatarCols-3, 20)
 		constrainedHeader := lipgloss.NewStyle().Width(textWidth).Render(headerText.String())
 		s.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, m.AvatarRendered, "   ", constrainedHeader))
 	} else {
@@ -888,11 +882,4 @@ func formatTime(t time.Time) string {
 		days := int(duration.Hours() / common.HoursPerDay)
 		return fmt.Sprintf("%dd ago", days)
 	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

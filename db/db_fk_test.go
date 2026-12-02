@@ -66,7 +66,7 @@ func TestForeignKeysEnabledOnAllPooledConnections(t *testing.T) {
 	// Hold several connections open at once so the pool must create new ones
 	const n = 5
 	conns := make([]*sql.Conn, 0, n)
-	for i := 0; i < n; i++ {
+	for range n {
 		c, err := d.db.Conn(t.Context())
 		if err != nil {
 			t.Fatalf("conn: %v", err)
@@ -102,14 +102,12 @@ func TestConcurrentWritesDoNotFailWithBusy(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 40)
-	for i := 0; i < 40; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 40 {
+		wg.Go(func() {
 			if _, err := d.CreateNote(accId, "concurrent note"); err != nil {
 				errs <- err
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

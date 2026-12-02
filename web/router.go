@@ -68,11 +68,11 @@ func extractDomainFromURI(uri string) string {
 	}
 	start += 3
 	rest := uri[start:]
-	end := strings.Index(rest, "/")
-	if end == -1 {
+	before, _, ok := strings.Cut(rest, "/")
+	if !ok {
 		return rest
 	}
-	return rest[:end]
+	return before
 }
 
 // notFoundOrGone returns 410 Gone for usernames of deleted accounts, so remote
@@ -101,7 +101,7 @@ func ParseTrustedProxies(setting string) []string {
 		return nil
 	}
 	var proxies []string
-	for _, p := range strings.Split(setting, ",") {
+	for p := range strings.SplitSeq(setting, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			proxies = append(proxies, p)
 		}

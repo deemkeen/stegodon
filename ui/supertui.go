@@ -1287,9 +1287,9 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 				actualNoteID = localNote.Id
 				isRemotePost = false // It's actually a local post that was federated back
 			}
-		} else if strings.HasPrefix(noteURI, "local:") {
+		} else if after, ok := strings.CutPrefix(noteURI, "local:"); ok {
 			// Parse local: prefix
-			idStr := strings.TrimPrefix(noteURI, "local:")
+			idStr := after
 			parsedID, err := uuid.Parse(idStr)
 			if err != nil {
 				slog.Warn("Failed to parse local note ID", "error", err)
@@ -1502,9 +1502,9 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 				actualNoteID = localNote.Id
 				isRemotePost = false // It's actually a local post that was federated back
 			}
-		} else if strings.HasPrefix(noteURI, "local:") {
+		} else if after, ok := strings.CutPrefix(noteURI, "local:"); ok {
 			// Parse local: prefix
-			idStr := strings.TrimPrefix(noteURI, "local:")
+			idStr := after
 			parsedID, err := uuid.Parse(idStr)
 			if err != nil {
 				slog.Warn("Failed to parse local note ID", "error", err)

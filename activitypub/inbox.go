@@ -25,11 +25,11 @@ type InboxDeps struct {
 // The header format is: keyId="...",algorithm="...",headers="...",signature="..."
 func extractKeyIdFromSignature(signature string) string {
 	// Look for keyId="..." in the signature header
-	for _, part := range strings.Split(signature, ",") {
+	for part := range strings.SplitSeq(signature, ",") {
 		part = strings.TrimSpace(part)
-		if strings.HasPrefix(part, "keyId=") {
+		if after, ok := strings.CutPrefix(part, "keyId="); ok {
 			// Extract the value between quotes
-			value := strings.TrimPrefix(part, "keyId=")
+			value := after
 			value = strings.Trim(value, "\"")
 			return value
 		}
@@ -83,7 +83,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 		http.Error(w, "Invalid signature format", http.StatusUnauthorized)
 		return
 	}
-	signerActorURI := strings.Split(signerKeyId, "#")[0]
+	signerActorURI, _, _ := strings.Cut(signerKeyId, "#")
 
 	// Read request body with size limit (1MB max to prevent DoS)
 	const maxBodySize = 1 * 1024 * 1024
@@ -1359,11 +1359,11 @@ func extractDomainFromURI(uri string) string {
 
 	// Find end at next / or end of string
 	rest := uri[start:]
-	end := strings.Index(rest, "/")
-	if end == -1 {
+	before, _, ok := strings.Cut(rest, "/")
+	if !ok {
 		return rest
 	}
-	return rest[:end]
+	return before
 }
 
 // fetchActivityPubObject fetches an ActivityPub object by URI

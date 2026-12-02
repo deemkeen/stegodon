@@ -101,7 +101,7 @@ func TestViewSwitchingDoesNotPanic(t *testing.T) {
 	model.state = common.CreateNoteView
 
 	// Press Tab to cycle through views
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		var err error
 		func() {
 			defer func() {

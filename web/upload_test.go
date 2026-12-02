@@ -117,8 +117,8 @@ func TestResizeImagePreservesContent(t *testing.T) {
 
 	// Fill with red
 	red := color.RGBA{255, 0, 0, 255}
-	for y := 0; y < 800; y++ {
-		for x := 0; x < 800; x++ {
+	for y := range 800 {
+		for x := range 800 {
 			img.Set(x, y, red)
 		}
 	}

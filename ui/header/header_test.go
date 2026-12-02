@@ -147,10 +147,3 @@ func TestGetHeaderStyle_LargeNotificationCount(t *testing.T) {
 		t.Errorf("Header should contain notification badge [99], got: %s", result)
 	}
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

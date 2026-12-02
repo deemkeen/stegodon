@@ -726,10 +726,7 @@ func TestTagPagePagination(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			offset := (tt.page - 1) * postsPerPage
-			end := offset + postsPerPage
-			if end > tt.totalPosts {
-				end = tt.totalPosts
-			}
+			end := min(offset+postsPerPage, tt.totalPosts)
 
 			hasPrev := tt.page > 1
 			hasNext := end < tt.totalPosts

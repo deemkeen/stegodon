@@ -371,10 +371,7 @@ func (m Model) View() tea.View {
 
 		itemsPerPage := common.DefaultItemsPerPage
 		start := m.Offset
-		end := start + itemsPerPage
-		if end > len(m.Posts) {
-			end = len(m.Posts)
-		}
+		end := min(start+itemsPerPage, len(m.Posts))
 
 		for i := start; i < end; i++ {
 			post := m.Posts[i]
@@ -591,13 +588,6 @@ func loadEngagementInfoGlobal(post domain.GlobalTimelinePost) tea.Cmd {
 			boosters: boosters,
 		}
 	}
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func formatTime(t time.Time) string {

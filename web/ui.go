@@ -807,10 +807,7 @@ func HandleGlobalTimeline(c *gin.Context, conf *util.AppConfig) {
 		}
 	}
 
-	end := offset + postsPerPage
-	if end > totalPosts {
-		end = totalPosts
-	}
+	end := min(offset+postsPerPage, totalPosts)
 
 	data := gin.H{
 		"Title":         "Global Timeline",
@@ -891,10 +888,7 @@ func HandleTagFeed(c *gin.Context, conf *util.AppConfig) {
 		host = conf.Conf.SslDomain
 	}
 
-	end := offset + postsPerPage
-	if end > totalPosts {
-		end = totalPosts
-	}
+	end := min(offset+postsPerPage, totalPosts)
 
 	// Load info boxes
 	var infoBoxViews []InfoBoxView

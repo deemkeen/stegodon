@@ -171,8 +171,8 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 				var readErr error
 
 				// Try to read parent note
-				if strings.HasPrefix(note.InReplyToURI, "local:") {
-					noteIdStr := strings.TrimPrefix(note.InReplyToURI, "local:")
+				if after, ok := strings.CutPrefix(note.InReplyToURI, "local:"); ok {
+					noteIdStr := after
 					parentNoteId, parseErr := uuid.Parse(noteIdStr)
 					if parseErr == nil {
 						readErr, parentNote = database.ReadNoteId(parentNoteId)
@@ -545,8 +545,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 				replyURI := m.replyToURI
 
 				// If this is a local: URI, resolve it to a proper ActivityPub URI
-				if strings.HasPrefix(replyURI, "local:") {
-					noteIdStr := strings.TrimPrefix(replyURI, "local:")
+				if after, ok := strings.CutPrefix(replyURI, "local:"); ok {
+					noteIdStr := after
 					if conf, err := util.ReadConf(); err == nil && conf.Conf.SslDomain != "" && conf.Conf.SslDomain != "example.com" {
 						// Construct proper ActivityPub URI
 						replyURI = fmt.Sprintf("https://%s/notes/%s", conf.Conf.SslDomain, noteIdStr)

@@ -583,20 +583,6 @@ func loadEngagementInfo(post domain.HomePost) tea.Cmd {
 	}
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 func formatTime(t time.Time) string {
 	duration := time.Since(t)
 

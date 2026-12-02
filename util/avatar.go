@@ -28,11 +28,11 @@ func RenderImageToHalfBlocks(img image.Image, cols, rows int) string {
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
 
 	var sb strings.Builder
-	for row := 0; row < rows; row++ {
+	for row := range rows {
 		topY := row * 2
 		botY := topY + 1
 
-		for col := 0; col < cols; col++ {
+		for col := range cols {
 			tr, tg, tb, _ := dst.At(col, topY).RGBA()
 			br, bg, bb, _ := dst.At(col, botY).RGBA()
 

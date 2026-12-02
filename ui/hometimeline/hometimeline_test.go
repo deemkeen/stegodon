@@ -952,13 +952,13 @@ func TestView_EngagementInfoDisplay_ManyUsers(t *testing.T) {
 
 	// Create list of 15 likers
 	m.engagementLikers = make([]string, 15)
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		m.engagementLikers[i] = fmt.Sprintf("user%d", i+1)
 	}
 
 	// Create list of 12 boosters
 	m.engagementBoosters = make([]string, 12)
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		m.engagementBoosters[i] = fmt.Sprintf("booster%d", i+1)
 	}
 

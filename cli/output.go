@@ -29,7 +29,7 @@ func (o *Output) IsJSON() bool {
 // Error outputs an error message
 func (o *Output) Error(err error) {
 	if o.jsonMode {
-		o.writeJSON(map[string]interface{}{
+		o.writeJSON(map[string]any{
 			"error": err.Error(),
 		})
 	} else {
@@ -40,7 +40,7 @@ func (o *Output) Error(err error) {
 // ErrorWithDetails outputs an error with additional details
 func (o *Output) ErrorWithDetails(message string, details string) {
 	if o.jsonMode {
-		o.writeJSON(map[string]interface{}{
+		o.writeJSON(map[string]any{
 			"error":   message,
 			"details": details,
 		})
@@ -50,14 +50,14 @@ func (o *Output) ErrorWithDetails(message string, details string) {
 }
 
 // Success outputs a success message (text mode only, JSON uses specific methods)
-func (o *Output) Success(format string, args ...interface{}) {
+func (o *Output) Success(format string, args ...any) {
 	if !o.jsonMode {
 		fmt.Fprintf(o.writer, format, args...)
 	}
 }
 
 // Print outputs a line (text mode only)
-func (o *Output) Print(format string, args ...interface{}) {
+func (o *Output) Print(format string, args ...any) {
 	if !o.jsonMode {
 		fmt.Fprintf(o.writer, format, args...)
 	}
@@ -71,14 +71,14 @@ func (o *Output) Println(text string) {
 }
 
 // JSON outputs any value as JSON
-func (o *Output) JSON(v interface{}) {
+func (o *Output) JSON(v any) {
 	if o.jsonMode {
 		o.writeJSON(v)
 	}
 }
 
 // writeJSON marshals and writes JSON to the output
-func (o *Output) writeJSON(v interface{}) {
+func (o *Output) writeJSON(v any) {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		// Fallback to error JSON if marshaling fails

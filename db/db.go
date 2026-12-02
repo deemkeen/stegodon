@@ -427,8 +427,8 @@ func parseTimestamp(timestampStr string) (time.Time, error) {
 
 	// Handle Z suffix FIRST - SQLite adds Z but timestamps are actually local time
 	// Must check before RFC3339 because RFC3339 would parse Z as UTC
-	if strings.HasSuffix(timestampStr, "Z") {
-		timestampStr = strings.TrimSuffix(timestampStr, "Z")
+	if before, ok := strings.CutSuffix(timestampStr, "Z"); ok {
+		timestampStr = before
 		timestampStr = strings.Replace(timestampStr, "T", " ", 1)
 		return time.ParseInLocation("2006-01-02 15:04:05", timestampStr, time.Local)
 	}
@@ -1684,12 +1684,12 @@ func extractAuthorFromActorURI(actorURI string) string {
 
 	// Extract username from path (common patterns: /users/X, /@X, /u/X, /ap/users/X)
 	var username string
-	if strings.HasPrefix(path, "users/") {
-		username = strings.TrimPrefix(path, "users/")
-	} else if strings.HasPrefix(path, "@") {
-		username = strings.TrimPrefix(path, "@")
-	} else if strings.HasPrefix(path, "u/") {
-		username = strings.TrimPrefix(path, "u/")
+	if after, ok := strings.CutPrefix(path, "users/"); ok {
+		username = after
+	} else if after, ok := strings.CutPrefix(path, "@"); ok {
+		username = after
+	} else if after, ok := strings.CutPrefix(path, "u/"); ok {
+		username = after
 	} else if strings.Contains(path, "ap/users/") {
 		// Mastodon-style /ap/users/<id> — extract last segment (may be numeric ID)
 		pathParts := strings.Split(path, "/")
@@ -1761,12 +1761,12 @@ func extractUsernameFromActorURI(actorURI string) string {
 
 	// Extract username from path
 	var username string
-	if strings.HasPrefix(path, "users/") {
-		username = strings.TrimPrefix(path, "users/")
-	} else if strings.HasPrefix(path, "@") {
-		username = strings.TrimPrefix(path, "@")
-	} else if strings.HasPrefix(path, "u/") {
-		username = strings.TrimPrefix(path, "u/")
+	if after, ok := strings.CutPrefix(path, "users/"); ok {
+		username = after
+	} else if after, ok := strings.CutPrefix(path, "@"); ok {
+		username = after
+	} else if after, ok := strings.CutPrefix(path, "u/"); ok {
+		username = after
 	} else {
 		// Just use last path segment as username
 		pathParts := strings.Split(path, "/")
@@ -3518,8 +3518,8 @@ func (db *DB) incrementReplyCountRecursive(tx *sql.Tx, uri string, visited map[s
 	var nextParentURI string
 
 	// Handle local: prefix for local-only mode (e.g., "local:414b193d-0b53-4657-b1bf-eb3a6091d672")
-	if strings.HasPrefix(uri, "local:") {
-		noteIdStr := strings.TrimPrefix(uri, "local:")
+	if after, ok := strings.CutPrefix(uri, "local:"); ok {
+		noteIdStr := after
 		result, _ := tx.Exec(`UPDATE notes SET reply_count = reply_count + 1 WHERE id = ?`, noteIdStr)
 		if rowsAffected, _ := result.RowsAffected(); rowsAffected > 0 {
 			// Found and updated a note, get its parent to continue up the chain
@@ -3576,7 +3576,7 @@ func extractInReplyToFromJSON(rawJSON string) string {
 	// Parse the JSON to extract inReplyTo from the object
 	var activity struct {
 		Object struct {
-			InReplyTo interface{} `json:"inReplyTo"`
+			InReplyTo any `json:"inReplyTo"`
 		} `json:"object"`
 	}
 	if err := json.Unmarshal([]byte(rawJSON), &activity); err != nil {
@@ -3604,8 +3604,8 @@ func (db *DB) decrementReplyCountRecursive(tx *sql.Tx, uri string, visited map[s
 	var nextParentURI string
 
 	// Handle local: prefix for local-only mode (e.g., "local:414b193d-0b53-4657-b1bf-eb3a6091d672")
-	if strings.HasPrefix(uri, "local:") {
-		noteIdStr := strings.TrimPrefix(uri, "local:")
+	if after, ok := strings.CutPrefix(uri, "local:"); ok {
+		noteIdStr := after
 		result, _ := tx.Exec(`UPDATE notes SET reply_count = MAX(0, reply_count - 1) WHERE id = ?`, noteIdStr)
 		if rowsAffected, _ := result.RowsAffected(); rowsAffected > 0 {
 			tx.QueryRow(`SELECT COALESCE(in_reply_to_uri, '') FROM notes WHERE id = ?`, noteIdStr).Scan(&nextParentURI)
@@ -4249,21 +4249,21 @@ func (db *DB) CreateNotification(notification *domain.Notification) error {
 		}
 
 		// Handle optional note fields (NULL for follow notifications)
-		var noteIdStr interface{}
+		var noteIdStr any
 		if notification.NoteId != uuid.Nil {
 			noteIdStr = notification.NoteId.String()
 		} else {
 			noteIdStr = nil
 		}
 
-		var noteURI interface{}
+		var noteURI any
 		if notification.NoteURI != "" {
 			noteURI = notification.NoteURI
 		} else {
 			noteURI = nil
 		}
 
-		var notePreview interface{}
+		var notePreview any
 		if notification.NotePreview != "" {
 			notePreview = notification.NotePreview
 		} else {

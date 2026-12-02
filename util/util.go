@@ -704,8 +704,8 @@ func ParseActivityPubURL(urlStr string) (username string, domain string, ok bool
 	if len(parts) == 2 {
 		// Format: https://example.com/@username (Mastodon style without trailing slash)
 		pathType := parts[1]
-		if strings.HasPrefix(pathType, "@") {
-			username = strings.TrimPrefix(pathType, "@")
+		if after, ok0 := strings.CutPrefix(pathType, "@"); ok0 {
+			username = after
 		} else {
 			// Unknown format with only 2 parts
 			return "", "", false
@@ -719,9 +719,9 @@ func ParseActivityPubURL(urlStr string) (username string, domain string, ok bool
 		if pathType == "u" || pathType == "users" || pathType == "@" {
 			// Valid path type
 			username = parts[2]
-		} else if strings.HasPrefix(pathType, "@") {
+		} else if after, ok0 := strings.CutPrefix(pathType, "@"); ok0 {
 			// Path includes the @: https://example.com/@username/... (shouldn't happen but handle it)
-			username = strings.TrimPrefix(pathType, "@")
+			username = after
 		} else {
 			// Unknown path format
 			return "", "", false

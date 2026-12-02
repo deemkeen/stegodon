@@ -355,13 +355,6 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 func (m Model) View() tea.View {
 	var s strings.Builder
 
@@ -465,11 +458,4 @@ func extractDomain(uri string) string {
 		return parts[0]
 	}
 	return uri
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

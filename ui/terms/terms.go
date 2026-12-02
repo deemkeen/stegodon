@@ -136,11 +136,3 @@ func acceptTermsAndConditions(userId uuid.UUID) tea.Cmd {
 		return TermsAcceptedMsg{}
 	}
 }
-
-// max returns the larger of two integers
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
