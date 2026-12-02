@@ -62,6 +62,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 					m.Error = fmt.Sprintf("Username '%s' is already taken", username)
 					return m, nil
 				}
+				if reserved, _ := db.GetDB().IsUsernameReserved(username); reserved {
+					m.Error = fmt.Sprintf("Username '%s' belonged to a deleted account and cannot be reused", username)
+					return m, nil
+				}
 
 				// Move to display name
 				m.Step = 1

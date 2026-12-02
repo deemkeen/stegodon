@@ -2,7 +2,7 @@ package ui
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -83,7 +83,7 @@ func checkTermsAcceptanceCmd(userId uuid.UUID) tea.Cmd {
 	return func() tea.Msg {
 		needs, err := db.GetDB().UserNeedsToAcceptTerms(userId)
 		if err != nil {
-			log.Printf("Failed to check terms acceptance: %v", err)
+			slog.Error("Failed to check terms acceptance", "error", err)
 			return termsCheckResultMsg{needsAcceptance: false}
 		}
 		return termsCheckResultMsg{needsAcceptance: needs}
@@ -98,7 +98,7 @@ func loadTermsCmd() tea.Cmd {
 	return func() tea.Msg {
 		err, terms := db.GetDB().GetCurrentTermsAndConditions()
 		if err != nil {
-			log.Printf("Failed to load terms: %v", err)
+			slog.Error("Failed to load terms", "error", err)
 			return termsLoadedMsg{content: "Terms and conditions could not be loaded."}
 		}
 		return termsLoadedMsg{content: terms.Content}
@@ -110,7 +110,7 @@ func updateUserModelCmd(acc *domain.Account) tea.Cmd {
 		acc.FirstTimeLogin = domain.FALSE
 		err := db.GetDB().UpdateLoginById(acc.Username, acc.DisplayName, acc.Summary, acc.Id)
 		if err != nil {
-			log.Printf("User %s could not be updated: %v", acc.Username, err)
+			slog.Error("User could not be updated", "username", acc.Username, "error", err)
 			return userUpdateErrorMsg{err: err}
 		}
 		return nil
@@ -125,7 +125,7 @@ func NewModel(acc domain.Account, width int, height int) MainModel {
 	// Load config for relay management and local domain caching
 	config, err := util.ReadConf()
 	if err != nil {
-		log.Printf("Failed to read config: %v", err)
+		slog.Error("Failed to read config", "error", err)
 	}
 
 	// Cache local domain for mention highlighting (avoids re-reading config on every render)
@@ -1268,7 +1268,7 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 			// Get the note's ObjectURI for federation
 			err, note := database.ReadNoteId(noteID)
 			if err != nil {
-				log.Printf("Failed to read note for like: %v", err)
+				slog.Error("Failed to read note for like", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteURI = note.ObjectURI
@@ -1276,7 +1276,7 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 			// Remote note - find it by ObjectURI
 			err, activity := database.ReadActivityByObjectURI(noteURI)
 			if err != nil || activity == nil {
-				log.Printf("Failed to find activity for like: %v", err)
+				slog.Error("Failed to find activity for like", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteURI = noteURI
@@ -1292,14 +1292,14 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 			idStr := strings.TrimPrefix(noteURI, "local:")
 			parsedID, err := uuid.Parse(idStr)
 			if err != nil {
-				log.Printf("Failed to parse local note ID: %v", err)
+				slog.Warn("Failed to parse local note ID", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteID = parsedID
 			// Get the note's ObjectURI for federation
 			err, note := database.ReadNoteId(parsedID)
 			if err != nil {
-				log.Printf("Failed to read note for like: %v", err)
+				slog.Error("Failed to read note for like", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteURI = note.ObjectURI
@@ -1314,7 +1314,7 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 			hasLike, err = database.HasLike(accountId, actualNoteID)
 		}
 		if err != nil {
-			log.Printf("Failed to check existing like: %v", err)
+			slog.Error("Failed to check existing like", "error", err)
 			return common.UpdateNoteList
 		}
 
@@ -1327,39 +1327,39 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 				err, existingLike = database.ReadLikeByAccountAndNote(accountId, actualNoteID)
 			}
 			if err != nil {
-				log.Printf("Failed to read existing like: %v", err)
+				slog.Error("Failed to read existing like", "error", err)
 				return common.UpdateNoteList
 			}
 
 			// Delete the like
 			if isRemotePost {
 				if err := database.DeleteLikeByAccountAndObjectURI(accountId, actualNoteURI); err != nil {
-					log.Printf("Failed to delete like: %v", err)
+					slog.Error("Failed to delete like", "error", err)
 					return common.UpdateNoteList
 				}
 				// Decrement like count on the activity
 				if err := database.DecrementLikeCountByObjectURI(actualNoteURI); err != nil {
-					log.Printf("Failed to decrement activity like count: %v", err)
+					slog.Error("Failed to decrement activity like count", "error", err)
 				}
 			} else {
 				if err := database.DeleteLikeByAccountAndNote(accountId, actualNoteID); err != nil {
-					log.Printf("Failed to delete like: %v", err)
+					slog.Error("Failed to delete like", "error", err)
 					return common.UpdateNoteList
 				}
 				// Decrement like count on the note
 				if err := database.DecrementLikeCountByNoteId(actualNoteID); err != nil {
-					log.Printf("Failed to decrement like count: %v", err)
+					slog.Error("Failed to decrement like count", "error", err)
 				}
 			}
 
-			log.Printf("Unliked post %s", actualNoteURI)
+			slog.Info("Unliked post", "url", actualNoteURI)
 
 			// Send Undo Like to remote server (background task)
 			if actualNoteURI != "" && existingLike != nil {
 				go func() {
 					conf, err := util.ReadConf()
 					if err != nil {
-						log.Printf("Failed to read config for unlike federation: %v", err)
+						slog.Error("Failed to read config for unlike federation", "error", err)
 						return
 					}
 
@@ -1368,9 +1368,9 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 					}
 
 					if err := activitypub.SendUndoLike(account, actualNoteURI, existingLike.URI, conf); err != nil {
-						log.Printf("Failed to federate unlike: %v", err)
+						slog.Error("Failed to federate unlike", "error", err)
 					} else {
-						log.Printf("Unlike federated successfully")
+						slog.Info("Unlike federated successfully")
 					}
 				}()
 			}
@@ -1393,21 +1393,21 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 			// Create the like
 			if isRemotePost {
 				if err := database.CreateLikeByObjectURI(like, actualNoteURI); err != nil {
-					log.Printf("Failed to create like: %v", err)
+					slog.Error("Failed to create like", "error", err)
 					return common.UpdateNoteList
 				}
 				// Increment like count on the activity
 				if err := database.IncrementLikeCountByObjectURI(actualNoteURI); err != nil {
-					log.Printf("Failed to increment activity like count: %v", err)
+					slog.Error("Failed to increment activity like count", "error", err)
 				}
 			} else {
 				if err := database.CreateLike(like); err != nil {
-					log.Printf("Failed to create like: %v", err)
+					slog.Error("Failed to create like", "error", err)
 					return common.UpdateNoteList
 				}
 				// Increment like count on the note
 				if err := database.IncrementLikeCountByNoteId(actualNoteID); err != nil {
-					log.Printf("Failed to increment like count: %v", err)
+					slog.Error("Failed to increment like count", "error", err)
 				}
 
 				// Create notification for local note author
@@ -1434,20 +1434,20 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 							CreatedAt:        time.Now(),
 						}
 						if err := database.CreateNotification(notification); err != nil {
-							log.Printf("Failed to create like notification: %v", err)
+							slog.Error("Failed to create like notification", "error", err)
 						}
 					}
 				}
 			}
 
-			log.Printf("Liked post %s", actualNoteURI)
+			slog.Info("Liked post", "url", actualNoteURI)
 
 			// Send Like to remote server (background task)
 			if actualNoteURI != "" {
 				go func() {
 					conf, err := util.ReadConf()
 					if err != nil {
-						log.Printf("Failed to read config for like federation: %v", err)
+						slog.Error("Failed to read config for like federation", "error", err)
 						return
 					}
 
@@ -1456,9 +1456,9 @@ func likeNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal 
 					}
 
 					if err := activitypub.SendLike(account, actualNoteURI, conf); err != nil {
-						log.Printf("Failed to federate like: %v", err)
+						slog.Error("Failed to federate like", "error", err)
 					} else {
-						log.Printf("Like federated successfully")
+						slog.Info("Like federated successfully")
 					}
 				}()
 			}
@@ -1483,7 +1483,7 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 			// Get the note's ObjectURI for federation
 			err, note := database.ReadNoteId(noteID)
 			if err != nil {
-				log.Printf("Failed to read note for boost: %v", err)
+				slog.Error("Failed to read note for boost", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteURI = note.ObjectURI
@@ -1491,7 +1491,7 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 			// Remote note - find it by ObjectURI
 			err, activity := database.ReadActivityByObjectURI(noteURI)
 			if err != nil || activity == nil {
-				log.Printf("Failed to find activity for boost: %v", err)
+				slog.Error("Failed to find activity for boost", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteURI = noteURI
@@ -1507,14 +1507,14 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 			idStr := strings.TrimPrefix(noteURI, "local:")
 			parsedID, err := uuid.Parse(idStr)
 			if err != nil {
-				log.Printf("Failed to parse local note ID: %v", err)
+				slog.Warn("Failed to parse local note ID", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteID = parsedID
 			// Get the note's ObjectURI for federation
 			err, note := database.ReadNoteId(parsedID)
 			if err != nil {
-				log.Printf("Failed to read note for boost: %v", err)
+				slog.Error("Failed to read note for boost", "error", err)
 				return common.UpdateNoteList
 			}
 			actualNoteURI = note.ObjectURI
@@ -1529,7 +1529,7 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 			hasBoost, err = database.HasBoost(accountId, actualNoteID)
 		}
 		if err != nil {
-			log.Printf("Failed to check existing boost: %v", err)
+			slog.Error("Failed to check existing boost", "error", err)
 			return common.UpdateNoteList
 		}
 
@@ -1542,39 +1542,39 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 				err, existingBoost = database.ReadBoostByAccountAndNote(accountId, actualNoteID)
 			}
 			if err != nil {
-				log.Printf("Failed to read existing boost: %v", err)
+				slog.Error("Failed to read existing boost", "error", err)
 				return common.UpdateNoteList
 			}
 
 			// Delete the boost
 			if isRemotePost {
 				if err := database.DeleteBoostByAccountAndObjectURI(accountId, actualNoteURI); err != nil {
-					log.Printf("Failed to delete boost: %v", err)
+					slog.Error("Failed to delete boost", "error", err)
 					return common.UpdateNoteList
 				}
 				// Decrement boost count on the activity
 				if err := database.DecrementBoostCountByObjectURI(actualNoteURI); err != nil {
-					log.Printf("Failed to decrement activity boost count: %v", err)
+					slog.Error("Failed to decrement activity boost count", "error", err)
 				}
 			} else {
 				if err := database.DeleteBoostByAccountAndNote(accountId, actualNoteID); err != nil {
-					log.Printf("Failed to delete boost: %v", err)
+					slog.Error("Failed to delete boost", "error", err)
 					return common.UpdateNoteList
 				}
 				// Decrement boost count on the note
 				if err := database.DecrementBoostCountByNoteId(actualNoteID); err != nil {
-					log.Printf("Failed to decrement boost count: %v", err)
+					slog.Error("Failed to decrement boost count", "error", err)
 				}
 			}
 
-			log.Printf("Unboosted post %s", actualNoteURI)
+			slog.Info("Unboosted post", "url", actualNoteURI)
 
 			// Send Undo Announce to remote server (background task)
 			if actualNoteURI != "" && existingBoost != nil {
 				go func() {
 					conf, err := util.ReadConf()
 					if err != nil {
-						log.Printf("Failed to read config for unboost federation: %v", err)
+						slog.Error("Failed to read config for unboost federation", "error", err)
 						return
 					}
 
@@ -1583,9 +1583,9 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 					}
 
 					if err := activitypub.SendUndoAnnounce(account, actualNoteURI, existingBoost.URI, conf); err != nil {
-						log.Printf("Failed to federate unboost: %v", err)
+						slog.Error("Failed to federate unboost", "error", err)
 					} else {
-						log.Printf("Unboost federated successfully")
+						slog.Info("Unboost federated successfully")
 					}
 				}()
 			}
@@ -1608,21 +1608,21 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 			// Create the boost
 			if isRemotePost {
 				if err := database.CreateBoostByObjectURI(boost, actualNoteURI); err != nil {
-					log.Printf("Failed to create boost: %v", err)
+					slog.Error("Failed to create boost", "error", err)
 					return common.UpdateNoteList
 				}
 				// Increment boost count on the activity
 				if err := database.IncrementBoostCountByObjectURI(actualNoteURI); err != nil {
-					log.Printf("Failed to increment activity boost count: %v", err)
+					slog.Error("Failed to increment activity boost count", "error", err)
 				}
 			} else {
 				if err := database.CreateBoost(boost); err != nil {
-					log.Printf("Failed to create boost: %v", err)
+					slog.Error("Failed to create boost", "error", err)
 					return common.UpdateNoteList
 				}
 				// Increment boost count on the note
 				if err := database.IncrementBoostCountByNoteId(actualNoteID); err != nil {
-					log.Printf("Failed to increment boost count: %v", err)
+					slog.Error("Failed to increment boost count", "error", err)
 				}
 
 				// Create notification for local note author
@@ -1649,20 +1649,20 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 							CreatedAt:        time.Now(),
 						}
 						if err := database.CreateNotification(notification); err != nil {
-							log.Printf("Failed to create boost notification: %v", err)
+							slog.Error("Failed to create boost notification", "error", err)
 						}
 					}
 				}
 			}
 
-			log.Printf("Boosted post %s", actualNoteURI)
+			slog.Info("Boosted post", "url", actualNoteURI)
 
 			// Send Announce to remote server (background task)
 			if actualNoteURI != "" {
 				go func() {
 					conf, err := util.ReadConf()
 					if err != nil {
-						log.Printf("Failed to read config for boost federation: %v", err)
+						slog.Error("Failed to read config for boost federation", "error", err)
 						return
 					}
 
@@ -1671,9 +1671,9 @@ func boostNoteCmd(accountId uuid.UUID, noteURI string, noteID uuid.UUID, isLocal
 					}
 
 					if err := activitypub.SendAnnounce(account, actualNoteURI, boostURI, conf); err != nil {
-						log.Printf("Failed to federate boost: %v", err)
+						slog.Error("Failed to federate boost", "error", err)
 					} else {
-						log.Printf("Boost federated successfully")
+						slog.Info("Boost federated successfully")
 					}
 				}()
 			}

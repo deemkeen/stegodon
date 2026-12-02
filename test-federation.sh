@@ -101,8 +101,8 @@ fi
 
 # Step 1: Start the tunnel (stegodon needs the public domain before it starts)
 if [ -n "$CF_TUNNEL" ]; then
-    print_info "Starting named Cloudflare tunnel '${CF_TUNNEL}' -> http://localhost:${LOCAL_PORT}"
-    cloudflared tunnel --no-autoupdate run --url "http://localhost:${LOCAL_PORT}" "$CF_TUNNEL" >"$TUNNEL_LOG" 2>&1 &
+    print_info "Starting named Cloudflare tunnel '${CF_TUNNEL}' -> http://127.0.0.1:${LOCAL_PORT}"
+    cloudflared tunnel --no-autoupdate run --url "http://127.0.0.1:${LOCAL_PORT}" "$CF_TUNNEL" >"$TUNNEL_LOG" 2>&1 &
     TUNNEL_PID=$!
     PUBLIC_DOMAIN="$CF_HOSTNAME"
 
@@ -121,8 +121,8 @@ else
         fi
     done
 
-    print_info "Starting Cloudflare quick tunnel -> http://localhost:${LOCAL_PORT}"
-    cloudflared tunnel --no-autoupdate --url "http://localhost:${LOCAL_PORT}" >"$TUNNEL_LOG" 2>&1 &
+    print_info "Starting Cloudflare quick tunnel -> http://127.0.0.1:${LOCAL_PORT}"
+    cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${LOCAL_PORT}" >"$TUNNEL_LOG" 2>&1 &
     TUNNEL_PID=$!
 
     # Wait for cloudflared to print the assigned trycloudflare.com URL

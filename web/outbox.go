@@ -3,7 +3,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -18,7 +18,7 @@ func GetOutbox(actor string, page int, conf *util.AppConfig) (error, string) {
 	// Verify the account exists
 	err, _ := db.GetDB().ReadAccByUsername(actor)
 	if err != nil {
-		log.Printf("GetOutbox: User %s not found: %v", actor, err)
+		slog.Warn("User not found", "component", "outbox", "username", actor, "error", err)
 		return err, "{}"
 	}
 
@@ -30,7 +30,7 @@ func GetOutbox(actor string, page int, conf *util.AppConfig) (error, string) {
 		// Count total public posts
 		err, notes := db.GetDB().ReadPublicNotesByUsername(actor, 999999, 0)
 		if err != nil {
-			log.Printf("GetOutbox: Failed to count notes for %s: %v", actor, err)
+			slog.Error("Failed to count notes", "component", "outbox", "username", actor, "error", err)
 			return err, "{}"
 		}
 		totalItems := 0
@@ -48,7 +48,7 @@ func GetOutbox(actor string, page int, conf *util.AppConfig) (error, string) {
 
 		jsonData, err := json.Marshal(collection)
 		if err != nil {
-			log.Printf("GetOutbox: Failed to marshal collection: %v", err)
+			slog.Error("Failed to marshal collection", "component", "outbox", "error", err)
 			return err, "{}"
 		}
 		return nil, string(jsonData)
@@ -65,7 +65,7 @@ func getOutboxPage(actor string, page int, conf *util.AppConfig) (error, string)
 	// Fetch notes for this page
 	err, notes := db.GetDB().ReadPublicNotesByUsername(actor, itemsPerPage+1, offset)
 	if err != nil {
-		log.Printf("GetOutbox: Failed to fetch notes page %d for %s: %v", page, actor, err)
+		slog.Error("Failed to fetch notes page", "component", "outbox", "page", page, "username", actor, "error", err)
 		return err, "{}"
 	}
 
@@ -130,7 +130,7 @@ func getOutboxPage(actor string, page int, conf *util.AppConfig) (error, string)
 
 	jsonData, err := json.Marshal(collectionPage)
 	if err != nil {
-		log.Printf("GetOutbox: Failed to marshal collection page: %v", err)
+		slog.Error("Failed to marshal collection page", "component", "outbox", "error", err)
 		return err, "{}"
 	}
 	return nil, string(jsonData)

@@ -10,7 +10,7 @@ import (
 	"github.com/deemkeen/stegodon/domain"
 	"github.com/deemkeen/stegodon/ui/common"
 	"github.com/google/uuid"
-	"log"
+	"log/slog"
 )
 
 type Model struct {
@@ -101,12 +101,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 					if isFollowing {
 						err = database.DeleteLocalFollow(m.AccountId, selectedUser.Id)
 						if err != nil {
-							log.Printf("Unfollow failed: %v", err)
+							slog.Error("Unfollow failed", "error", err)
 						}
 					} else {
 						err = database.CreateLocalFollow(m.AccountId, selectedUser.Id)
 						if err != nil {
-							log.Printf("Follow failed: %v", err)
+							slog.Error("Follow failed", "error", err)
 						} else {
 							// Create notification for the followed user
 							err, follower := database.ReadAccById(m.AccountId)
@@ -122,7 +122,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 									CreatedAt:        time.Now(),
 								}
 								if err := database.CreateNotification(notification); err != nil {
-									log.Printf("Failed to create follow notification: %v", err)
+									slog.Error("Failed to create follow notification", "error", err)
 								}
 							}
 						}
@@ -255,7 +255,7 @@ func loadLocalUsers(accountId uuid.UUID) tea.Cmd {
 		// Load all local users
 		err, users := database.ReadAllAccounts()
 		if err != nil {
-			log.Printf("Failed to load local users: %v", err)
+			slog.Error("Failed to load local users", "error", err)
 			return usersLoadedMsg{users: []domain.Account{}, following: make(map[uuid.UUID]bool)}
 		}
 

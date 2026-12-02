@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -338,85 +338,84 @@ func (db *DB) RunMigrations() error {
 			return err
 		}
 
-		// Create indices
-		if _, err := tx.Exec(sqlCreateFollowsIndices); err != nil {
-			log.Printf("Warning: Failed to create follows indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateRemoteAccountsIndices); err != nil {
-			log.Printf("Warning: Failed to create remote_accounts indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateActivitiesIndices); err != nil {
-			log.Printf("Warning: Failed to create activities indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateLikesIndices); err != nil {
-			log.Printf("Warning: Failed to create likes indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateBoostsIndices); err != nil {
-			log.Printf("Warning: Failed to create boosts indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateDeliveryQueueIndices); err != nil {
-			log.Printf("Warning: Failed to create delivery_queue indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateHashtagsIndices); err != nil {
-			log.Printf("Warning: Failed to create hashtags indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateNoteHashtagsIndices); err != nil {
-			log.Printf("Warning: Failed to create note_hashtags indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateNoteMentionsIndices); err != nil {
-			log.Printf("Warning: Failed to create note_mentions indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateRelaysIndices); err != nil {
-			log.Printf("Warning: Failed to create relays indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateNotificationsIndices); err != nil {
-			log.Printf("Warning: Failed to create notifications indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateInfoBoxesIndices); err != nil {
-			log.Printf("Warning: Failed to create info_boxes indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateUploadTokensIndices); err != nil {
-			log.Printf("Warning: Failed to create upload_tokens indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateBansIndices); err != nil {
-			log.Printf("Warning: Failed to create bans indices: %v", err)
-		}
-		if _, err := tx.Exec(sqlCreateNotesIndices); err != nil {
-			log.Printf("Warning: Failed to create notes indices: %v", err)
-		}
-
-		// Extend existing tables (ignore errors if columns already exist)
+		// Extend existing tables (ignore errors if columns already exist).
+		// Must run before the indices, some of which cover added columns.
 		db.extendExistingTables(tx)
 
-		// Backfill object_uri for existing activities
-		if err := db.backfillActivityObjectURIs(tx); err != nil {
-			log.Printf("Warning: Failed to backfill activity object_uri: %v", err)
+		// Create indices
+		if _, err := tx.Exec(sqlCreateFollowsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "follows", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateRemoteAccountsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "remote_accounts", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateActivitiesIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "activities", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateLikesIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "likes", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateBoostsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "boosts", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateDeliveryQueueIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "delivery_queue", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateHashtagsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "hashtags", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateNoteHashtagsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "note_hashtags", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateNoteMentionsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "note_mentions", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateRelaysIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "relays", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateNotificationsIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "notifications", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateInfoBoxesIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "info_boxes", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateUploadTokensIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "upload_tokens", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateBansIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "bans", "error", err)
+		}
+		if _, err := tx.Exec(sqlCreateNotesIndices); err != nil {
+			slog.Warn("Failed to create indices", "table", "notes", "error", err)
 		}
 
 		// Add username uniqueness constraint (handles duplicates gracefully)
 		if err := db.addUsernameUniqueConstraint(tx); err != nil {
-			log.Printf("Warning: Failed to add username unique constraint: %v", err)
+			slog.Warn("Failed to add username unique constraint", "error", err)
 		}
+
+		// Usernames of deleted accounts stay reserved (see DeleteAccount)
+		if err := db.createTableIfNotExists(tx, sqlCreateDeletedUsernamesTable, "deleted_usernames"); err != nil {
+			return err
+		}
+
+		// One-time data migrations (recorded in schema_migrations)
+
+		// Backfill object_uri for existing activities
+		runOnceTx(tx, migrationBackfillObjectURIs, db.backfillActivityObjectURIs)
 
 		// Backfill reply counts for existing notes and activities
-		if err := db.backfillReplyCounts(tx); err != nil {
-			log.Printf("Warning: Failed to backfill reply counts: %v", err)
-		}
+		runOnceTx(tx, migrationBackfillReplyCounts, db.backfillReplyCounts)
 
 		// Fix orphaned Update activities (convert to Create so they show in timeline)
-		if err := db.fixOrphanedUpdateActivities(tx); err != nil {
-			log.Printf("Warning: Failed to fix orphaned Update activities: %v", err)
-		}
+		runOnceTx(tx, migrationFixOrphanedUpdates, db.fixOrphanedUpdateActivities)
 
-		// Seed default info boxes if none exist
-		if err := db.seedDefaultInfoBoxes(tx); err != nil {
-			log.Printf("Warning: Failed to seed default info boxes: %v", err)
-		}
+		// Seed default info boxes on first start only, so deleted ones stay deleted
+		runOnceTx(tx, migrationSeedInfoBoxes, db.seedDefaultInfoBoxes)
 
-		// Remove rows left behind while foreign keys were not enforced on all connections
-		if err := db.cleanupForeignKeyOrphans(tx); err != nil {
-			log.Printf("Warning: Failed to clean up foreign key orphans: %v", err)
-		}
+		// Remove rows left behind while foreign keys were not enforced on all
+		// connections; with enforcement active no new orphans appear.
+		runOnceTx(tx, migrationForeignKeyOrphans, db.cleanupForeignKeyOrphans)
 
 		return nil
 	})
@@ -443,16 +442,16 @@ func (db *DB) cleanupForeignKeyOrphans(tx *sql.Tx) error {
 		res, err := tx.Exec(c.sql)
 		if err != nil {
 			// Table may not exist in older/partial schemas
-			log.Printf("Warning: orphan cleanup for %s failed: %v", c.table, err)
+			slog.Warn("Orphan cleanup failed", "table", c.table, "error", err)
 			continue
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
-			log.Printf("Removed %d orphaned rows from %s", n, c.table)
+			slog.Info("Removed orphaned rows", "table", c.table, "count", n)
 			total += n
 		}
 	}
 	if total > 0 {
-		log.Printf("Foreign key orphan cleanup removed %d rows in total", total)
+		slog.Info("Foreign key orphan cleanup complete", "count", total)
 	}
 	return nil
 }
@@ -460,10 +459,10 @@ func (db *DB) cleanupForeignKeyOrphans(tx *sql.Tx) error {
 func (db *DB) createTableIfNotExists(tx *sql.Tx, createSQL string, tableName string) error {
 	_, err := tx.Exec(createSQL)
 	if err != nil {
-		log.Printf("Error creating table %s: %v", tableName, err)
+		slog.Error("Failed to create table", "table", tableName, "error", err)
 		return err
 	}
-	log.Printf("Table %s created or already exists", tableName)
+	slog.Debug("Table created or already exists", "table", tableName)
 	return nil
 }
 
@@ -532,7 +531,7 @@ func (db *DB) extendExistingTables(tx *sql.Tx) {
 	tx.Exec("CREATE INDEX IF NOT EXISTS idx_boosts_remote_account_id ON boosts(remote_account_id)")
 	tx.Exec("CREATE INDEX IF NOT EXISTS idx_boosts_remote_created ON boosts(remote_account_id, created_at DESC)")
 
-	log.Println("Extended existing tables with new columns")
+	slog.Info("Extended existing tables with new columns")
 }
 
 // backfillActivityObjectURIs extracts object_uri from raw_json for activities that are missing it
@@ -548,7 +547,7 @@ func (db *DB) backfillActivityObjectURIs(tx *sql.Tx) error {
 	for rows.Next() {
 		var id, rawJSON string
 		if err := rows.Scan(&id, &rawJSON); err != nil {
-			log.Printf("Warning: Failed to scan activity: %v", err)
+			slog.Warn("Failed to scan activity", "error", err)
 			continue
 		}
 
@@ -557,7 +556,7 @@ func (db *DB) backfillActivityObjectURIs(tx *sql.Tx) error {
 			Object any `json:"object"`
 		}
 		if err := json.Unmarshal([]byte(rawJSON), &activity); err != nil {
-			log.Printf("Warning: Failed to parse activity JSON for ID %s: %v", id, err)
+			slog.Warn("Failed to parse activity JSON", "activity_id", id, "error", err)
 			continue
 		}
 
@@ -578,7 +577,7 @@ func (db *DB) backfillActivityObjectURIs(tx *sql.Tx) error {
 		if objectURI != "" {
 			_, err := tx.Exec(`UPDATE activities SET object_uri = ? WHERE id = ?`, objectURI, id)
 			if err != nil {
-				log.Printf("Warning: Failed to update activity %s: %v", id, err)
+				slog.Warn("Failed to update activity", "activity_id", id, "error", err)
 			} else {
 				updated++
 			}
@@ -586,7 +585,7 @@ func (db *DB) backfillActivityObjectURIs(tx *sql.Tx) error {
 	}
 
 	if updated > 0 {
-		log.Printf("Backfilled object_uri for %d activities", updated)
+		slog.Info("Backfilled object_uri for activities", "count", updated)
 	}
 
 	return nil
@@ -612,7 +611,7 @@ func (db *DB) addUsernameUniqueConstraint(tx *sql.Tx) error {
 		var username string
 		var count int
 		if err := rows.Scan(&username, &count); err != nil {
-			log.Printf("Warning: Failed to scan duplicate username: %v", err)
+			slog.Warn("Failed to scan duplicate username", "error", err)
 			continue
 		}
 		duplicates = append(duplicates, username)
@@ -628,7 +627,7 @@ func (db *DB) addUsernameUniqueConstraint(tx *sql.Tx) error {
 			ORDER BY created_at ASC
 		`, username)
 		if err != nil {
-			log.Printf("Warning: Failed to query accounts for username '%s': %v", username, err)
+			slog.Warn("Failed to query accounts for username", "username", username, "error", err)
 			continue
 		}
 
@@ -645,7 +644,7 @@ func (db *DB) addUsernameUniqueConstraint(tx *sql.Tx) error {
 				createdAt string
 			}
 			if err := accountRows.Scan(&acc.id, &acc.username, &acc.createdAt); err != nil {
-				log.Printf("Warning: Failed to scan account: %v", err)
+				slog.Warn("Failed to scan account", "error", err)
 				continue
 			}
 			accounts = append(accounts, acc)
@@ -663,11 +662,11 @@ func (db *DB) addUsernameUniqueConstraint(tx *sql.Tx) error {
 
 			_, err := tx.Exec(`UPDATE accounts SET username = ? WHERE id = ?`, newUsername, accounts[i].id)
 			if err != nil {
-				log.Printf("Warning: Failed to rename duplicate username '%s' (id: %s) to '%s': %v",
-					accounts[i].username, accounts[i].id, newUsername, err)
+				slog.Warn("Failed to rename duplicate username",
+					"username", accounts[i].username, "account_id", accounts[i].id, "new_username", newUsername, "error", err)
 			} else {
-				log.Printf("Renamed duplicate username '%s' (id: %s, created: %s) to '%s'",
-					accounts[i].username, accounts[i].id, accounts[i].createdAt, newUsername)
+				slog.Warn("Renamed duplicate username",
+					"username", accounts[i].username, "account_id", accounts[i].id, "created_at", accounts[i].createdAt, "new_username", newUsername)
 			}
 		}
 	}
@@ -678,7 +677,7 @@ func (db *DB) addUsernameUniqueConstraint(tx *sql.Tx) error {
 		return fmt.Errorf("failed to create unique index on username: %v", err)
 	}
 
-	log.Println("Added UNIQUE constraint to accounts.username column")
+	slog.Info("Added UNIQUE constraint to accounts.username column")
 	return nil
 }
 
@@ -690,11 +689,11 @@ func (db *DB) backfillReplyCounts(tx *sql.Tx) error {
 	var hasData int
 	err := tx.QueryRow(`SELECT COUNT(*) FROM notes WHERE reply_count > 0`).Scan(&hasData)
 	if err == nil && hasData > 0 {
-		log.Println("Reply counts already backfilled, skipping")
+		slog.Debug("Reply counts already backfilled, skipping")
 		return nil
 	}
 
-	log.Println("Backfilling reply counts for notes and activities (recursive)...")
+	slog.Info("Backfilling reply counts for notes and activities")
 
 	// Reset all counts to 0
 	tx.Exec(`UPDATE notes SET reply_count = 0`)
@@ -703,7 +702,7 @@ func (db *DB) backfillReplyCounts(tx *sql.Tx) error {
 	// Get all notes with in_reply_to_uri (these are replies)
 	rows, err := tx.Query(`SELECT in_reply_to_uri FROM notes WHERE in_reply_to_uri IS NOT NULL AND in_reply_to_uri != ''`)
 	if err != nil {
-		log.Printf("Warning: Failed to query note replies: %v", err)
+		slog.Warn("Failed to query note replies", "error", err)
 	} else {
 		defer rows.Close()
 		for rows.Next() {
@@ -731,7 +730,7 @@ func (db *DB) backfillReplyCounts(tx *sql.Tx) error {
 		)
 	`)
 	if err != nil {
-		log.Printf("Warning: Failed to query activity replies: %v", err)
+		slog.Warn("Failed to query activity replies", "error", err)
 	} else {
 		defer rows2.Close()
 		for rows2.Next() {
@@ -746,7 +745,7 @@ func (db *DB) backfillReplyCounts(tx *sql.Tx) error {
 		}
 	}
 
-	log.Println("Completed backfilling reply counts")
+	slog.Info("Completed backfilling reply counts")
 	return nil
 }
 
@@ -782,22 +781,22 @@ func (db *DB) fixOrphanedUpdateActivities(tx *sql.Tx) error {
 	for rows.Next() {
 		var id, activityURI, actorURI, objectURI, rawJSON, createdAt string
 		if err := rows.Scan(&id, &activityURI, &actorURI, &objectURI, &rawJSON, &createdAt); err != nil {
-			log.Printf("Warning: Failed to scan Update activity: %v", err)
+			slog.Warn("Failed to scan Update activity", "error", err)
 			continue
 		}
 
 		// Update the activity_type to 'Create' so it shows in timeline
 		_, err := tx.Exec(`UPDATE activities SET activity_type = 'Create' WHERE id = ?`, id)
 		if err != nil {
-			log.Printf("Warning: Failed to convert Update %s to Create: %v", id, err)
+			slog.Warn("Failed to convert Update activity to Create", "activity_id", id, "error", err)
 		} else {
 			converted++
-			log.Printf("Converted orphaned Update to Create: %s (object: %s)", activityURI, objectURI)
+			slog.Debug("Converted orphaned Update activity to Create", "activity_uri", activityURI, "object_uri", objectURI)
 		}
 	}
 
 	if converted > 0 {
-		log.Printf("Converted %d orphaned Update activities to Create", converted)
+		slog.Info("Converted orphaned Update activities to Create", "count", converted)
 	}
 
 	return nil
@@ -806,24 +805,24 @@ func (db *DB) fixOrphanedUpdateActivities(tx *sql.Tx) error {
 // MigratePerformanceIndexes adds performance-critical indexes that were missing
 // These indexes speed up threading queries and relay content filtering
 func (db *DB) MigratePerformanceIndexes() error {
-	log.Println("Checking for missing performance indexes...")
+	slog.Info("Checking for missing performance indexes")
 
 	// Add index on notes.in_reply_to_uri for faster threading queries
 	_, err := db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_in_reply_to_uri ON notes(in_reply_to_uri)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_notes_in_reply_to_uri: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_notes_in_reply_to_uri", "error", err)
 	}
 
 	// Add index on activities.object_uri for faster deduplication checks
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_object_uri ON activities(object_uri)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_object_uri: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_object_uri", "error", err)
 	}
 
 	// Add index on activities.from_relay for faster relay content filtering
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_from_relay ON activities(from_relay)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_from_relay: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_from_relay", "error", err)
 	}
 
 	// Add in_reply_to column to activities for faster reply queries (avoids LIKE on raw_json)
@@ -831,38 +830,38 @@ func (db *DB) MigratePerformanceIndexes() error {
 	if err != nil {
 		// Column likely already exists, which is fine
 		if !strings.Contains(err.Error(), "duplicate column") {
-			log.Printf("Note: in_reply_to column may already exist: %v", err)
+			slog.Debug("in_reply_to column may already exist", "error", err)
 		}
 	} else {
-		log.Println("Added in_reply_to column to activities table")
+		slog.Info("Added in_reply_to column to activities table")
 	}
 
 	// Create index on in_reply_to for fast reply lookups
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_in_reply_to ON activities(in_reply_to)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_in_reply_to: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_in_reply_to", "error", err)
 	}
 
 	// Backfill in_reply_to from raw_json for existing activities
-	db.backfillActivitiesInReplyTo()
+	db.runOnceNoErr(migrationBackfillActivitiesInReplyTo, db.backfillActivitiesInReplyTo)
 
 	// Add object_url column to activities for human-readable web links (vs object_uri which is the AP id)
 	_, err = db.db.Exec(`ALTER TABLE activities ADD COLUMN object_url TEXT`)
 	if err != nil {
 		// Column likely already exists, which is fine
 		if !strings.Contains(err.Error(), "duplicate column") {
-			log.Printf("Note: object_url column may already exist: %v", err)
+			slog.Debug("object_url column may already exist", "error", err)
 		}
 	} else {
-		log.Println("Added object_url column to activities table")
+		slog.Info("Added object_url column to activities table")
 	}
 
 	// Backfill object_url from raw_json for existing activities
-	db.backfillActivitiesObjectURL()
+	db.runOnceNoErr(migrationBackfillActivitiesObjectURL, db.backfillActivitiesObjectURL)
 
 	// Backfill object_uri from raw_json for existing activities that are missing it.
 	// This eliminates the need for the slow LIKE fallback in ReadActivityByObjectURI.
-	db.backfillActivitiesObjectURI()
+	db.runOnceNoErr(migrationBackfillActivitiesObjectURI, db.backfillActivitiesObjectURI)
 
 	// Composite indexes for the home timeline query (ReadHomeTimelinePosts).
 	// These replace full-table scans + temp B-tree sorts with index-ordered access,
@@ -872,42 +871,42 @@ func (db *DB) MigratePerformanceIndexes() error {
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_relay_timeline ON activities(from_relay, activity_type, local, created_at DESC)
 		WHERE from_relay = 1 AND activity_type = 'Create' AND local = 0`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_relay_timeline: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_relay_timeline", "error", err)
 	}
 
 	// Remote followed posts: WHERE activity_type='Create' AND local=0, JOIN on actor_uri, ORDER BY created_at DESC
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_remote_timeline ON activities(activity_type, local, actor_uri, created_at DESC)
 		WHERE activity_type = 'Create' AND local = 0`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_remote_timeline: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_remote_timeline", "error", err)
 	}
 
 	// Actor URI lookup for JOIN with remote_accounts
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_actor_uri ON activities(actor_uri)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_actor_uri: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_actor_uri", "error", err)
 	}
 
 	// Notes by user with creation time for timeline ordering
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_user_created ON notes(user_id, created_at DESC)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_notes_user_created: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_notes_user_created", "error", err)
 	}
 
 	// Global timeline: all remote Create activities excluding replies, ordered by time
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_global_timeline ON activities(activity_type, local, in_reply_to, created_at DESC)
 		WHERE activity_type = 'Create' AND local = 0`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_activities_global_timeline: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_activities_global_timeline", "error", err)
 	}
 
 	// Notes excluding replies ordered by time (used by global + local timelines)
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_timeline ON notes(in_reply_to_uri, created_at DESC)`)
 	if err != nil {
-		log.Printf("Warning: Failed to create idx_notes_timeline: %v", err)
+		slog.Warn("Failed to create index", "index", "idx_notes_timeline", "error", err)
 	}
 
-	log.Println("Performance indexes migration complete")
+	slog.Info("Performance indexes migration complete")
 	return nil
 }
 
@@ -921,7 +920,7 @@ func (db *DB) backfillActivitiesInReplyTo() {
 		AND (raw_json LIKE '%"inReplyTo":%' OR raw_json LIKE '%"inReplyTo" :%')
 	`)
 	if err != nil {
-		log.Printf("Warning: Failed to query activities for in_reply_to backfill: %v", err)
+		slog.Warn("Failed to query activities for in_reply_to backfill", "error", err)
 		return
 	}
 	defer rows.Close()
@@ -944,7 +943,7 @@ func (db *DB) backfillActivitiesInReplyTo() {
 	}
 
 	if updated > 0 {
-		log.Printf("Backfilled in_reply_to for %d activities", updated)
+		slog.Info("Backfilled in_reply_to for activities", "count", updated)
 	}
 }
 
@@ -958,7 +957,7 @@ func (db *DB) backfillActivitiesObjectURL() {
 		AND raw_json LIKE '%"url":%'
 	`)
 	if err != nil {
-		log.Printf("Warning: Failed to query activities for object_url backfill: %v", err)
+		slog.Warn("Failed to query activities for object_url backfill", "error", err)
 		return
 	}
 	defer rows.Close()
@@ -981,7 +980,7 @@ func (db *DB) backfillActivitiesObjectURL() {
 	}
 
 	if updated > 0 {
-		log.Printf("Backfilled object_url for %d activities", updated)
+		slog.Info("Backfilled object_url for activities", "count", updated)
 	}
 }
 
@@ -997,7 +996,7 @@ func (db *DB) backfillActivitiesObjectURI() {
 		AND raw_json IS NOT NULL AND raw_json != ''
 	`)
 	if err != nil {
-		log.Printf("Warning: Failed to query activities for object_uri backfill: %v", err)
+		slog.Warn("Failed to query activities for object_uri backfill", "error", err)
 		return
 	}
 	defer rows.Close()
@@ -1020,7 +1019,7 @@ func (db *DB) backfillActivitiesObjectURI() {
 	}
 
 	if updated > 0 {
-		log.Printf("Backfilled object_uri for %d activities", updated)
+		slog.Info("Backfilled object_uri for activities", "count", updated)
 	}
 }
 
@@ -1073,11 +1072,11 @@ func (db *DB) seedDefaultInfoBoxes(tx *sql.Tx) error {
 	}
 
 	if count > 0 {
-		log.Println("Info boxes already exist, skipping seed")
+		slog.Debug("Info boxes already exist, skipping seed")
 		return nil
 	}
 
-	log.Println("Seeding default info boxes...")
+	slog.Info("Seeding default info boxes")
 
 	// Default info boxes based on current template
 	defaultBoxes := []struct {
@@ -1128,7 +1127,7 @@ On federated services like Mastodon people now can follow you, when searching fo
 		}
 	}
 
-	log.Printf("Seeded %d default info boxes", len(defaultBoxes))
+	slog.Info("Seeded default info boxes", "count", len(defaultBoxes))
 	return nil
 }
 
@@ -1137,7 +1136,7 @@ On federated services like Mastodon people now can follow you, when searching fo
 // Metadata (source_type, created_at) lives in the lookup table.
 // object_uri/object_url are loaded from notes/activities at query time.
 func (db *DB) MigrateFTS5Search() error {
-	log.Println("Checking FTS5 search index...")
+	slog.Info("Checking FTS5 search index")
 
 	// Check if we need to migrate from the old 6-column FTS schema to the slim 2-column schema.
 	// The old schema had source_type, created_at, object_uri, object_url as UNINDEXED columns
@@ -1154,7 +1153,7 @@ func (db *DB) MigrateFTS5Search() error {
 	}
 
 	if needsRebuild {
-		log.Println("Migrating FTS5 index to slim schema (content + author only)...")
+		slog.Info("Migrating FTS5 index to slim schema (content + author only)")
 		db.db.Exec(`DROP TABLE IF EXISTS posts_fts`)
 		db.db.Exec(`DROP TABLE IF EXISTS posts_fts_lookup`)
 	}
@@ -1190,25 +1189,25 @@ func (db *DB) MigrateFTS5Search() error {
 		return fmt.Errorf("failed to check posts_fts count: %w", err)
 	}
 	if count > 0 {
-		log.Printf("FTS5 index already populated (%d entries), skipping backfill", count)
+		slog.Debug("FTS5 index already populated, skipping backfill", "count", count)
 		return nil
 	}
 
-	log.Println("Backfilling FTS5 search index...")
+	slog.Info("Backfilling FTS5 search index")
 
 	// Backfill local notes
 	notesBackfilled, err := db.backfillNotesFTS()
 	if err != nil {
-		log.Printf("Warning: Failed to backfill notes FTS: %v", err)
+		slog.Warn("Failed to backfill notes FTS", "error", err)
 	}
 
 	// Backfill remote activities
 	activitiesBackfilled, err := db.backfillActivitiesFTS()
 	if err != nil {
-		log.Printf("Warning: Failed to backfill activities FTS: %v", err)
+		slog.Warn("Failed to backfill activities FTS", "error", err)
 	}
 
-	log.Printf("FTS5 backfill complete: %d notes, %d activities", notesBackfilled, activitiesBackfilled)
+	slog.Info("FTS5 backfill complete", "notes", notesBackfilled, "activities", activitiesBackfilled)
 	return nil
 }
 
@@ -1228,7 +1227,7 @@ func (db *DB) backfillNotesFTS() (int, error) {
 	for rows.Next() {
 		var id, username, message, createdAt string
 		if err := rows.Scan(&id, &username, &message, &createdAt); err != nil {
-			log.Printf("Warning: Failed to scan note for FTS backfill: %v", err)
+			slog.Warn("Failed to scan note for FTS backfill", "error", err)
 			continue
 		}
 
@@ -1238,7 +1237,7 @@ func (db *DB) backfillNotesFTS() (int, error) {
 			message, author,
 		)
 		if err != nil {
-			log.Printf("Warning: Failed to insert note %s into FTS: %v", id, err)
+			slog.Warn("Failed to insert note into FTS", "note_id", id, "error", err)
 			continue
 		}
 		if ftsRowid, err := result.LastInsertId(); err == nil {
@@ -1266,7 +1265,7 @@ func (db *DB) backfillActivitiesFTS() (int, error) {
 	for rows.Next() {
 		var id, actorURI, rawJSON, createdAt string
 		if err := rows.Scan(&id, &actorURI, &rawJSON, &createdAt); err != nil {
-			log.Printf("Warning: Failed to scan activity for FTS backfill: %v", err)
+			slog.Warn("Failed to scan activity for FTS backfill", "error", err)
 			continue
 		}
 
@@ -1282,7 +1281,7 @@ func (db *DB) backfillActivitiesFTS() (int, error) {
 			content, author,
 		)
 		if err != nil {
-			log.Printf("Warning: Failed to insert activity %s into FTS: %v", id, err)
+			slog.Warn("Failed to insert activity into FTS", "activity_id", id, "error", err)
 			continue
 		}
 		if ftsRowid, err := result.LastInsertId(); err == nil {

@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"log"
+	"log/slog"
 	"net"
 	"strings"
 
@@ -23,7 +23,7 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 
 			// Check IP ban
 			if database.IsIPBanned(ip) {
-				log.Printf("Blocked connection from banned IP: %s", ip)
+				slog.Warn("Blocked connection from banned IP", "ip", ip)
 				s.Write([]byte("\n"))
 				s.Write([]byte("Your IP address is banned.\n"))
 				s.Write([]byte("\n"))
@@ -36,7 +36,7 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 			// Check public key ban
 			publicKeyHash := util.PkToHash(util.PublicKeyToString(s.PublicKey()))
 			if database.IsPublicKeyBanned(publicKeyHash) {
-				log.Printf("Blocked connection from banned public key: %s", publicKeyHash[:16])
+				slog.Warn("Blocked connection from banned public key", "key_hash", publicKeyHash[:16])
 				s.Write([]byte("You have been banned from this server.\n"))
 				s.Close()
 				return
@@ -48,14 +48,14 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 			case found == nil:
 				// User exists - check if banned
 				if acc != nil && acc.Banned {
-					log.Printf("Blocked login attempt from banned user: %s", acc.Username)
+					slog.Warn("Blocked login attempt from banned user", "username", acc.Username)
 					s.Write([]byte("You have been banned from this server.\n"))
 					s.Close()
 					return
 				}
 				// Check if muted
 				if acc != nil && acc.Muted {
-					log.Printf("Blocked login attempt from muted user: %s", acc.Username)
+					slog.Warn("Blocked login attempt from muted user", "username", acc.Username)
 					s.Write([]byte("Your account has been muted by an administrator.\n"))
 					s.Close()
 					return
@@ -68,7 +68,7 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 			default:
 				// User not found - check if registration is closed
 				if conf.Conf.Closed {
-					log.Printf("Rejected new user registration - registration is closed")
+					slog.Warn("Rejected new user registration: registration is closed")
 					s.Write([]byte("Registration is closed, but you can host your own stegodon!\n"))
 					s.Write([]byte("More on: https://github.com/deemkeen/stegodon\n"))
 					s.Close()
@@ -79,13 +79,13 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 				if conf.Conf.Single {
 					count, err := database.CountAccounts()
 					if err != nil {
-						log.Printf("Error counting accounts: %v", err)
+						slog.Error("Error counting accounts", "error", err)
 						s.Write([]byte("An error occurred. Please try again later.\n"))
 						s.Close()
 						return
 					}
 					if count >= 1 {
-						log.Printf("Rejected new user registration in single-user mode")
+						slog.Warn("Rejected new user registration in single-user mode")
 						s.Write([]byte("This blog is in single-user mode, but you can host your own stegodon!\n"))
 						s.Write([]byte("More on: https://github.com/deemkeen/stegodon\n"))
 						s.Close()
@@ -97,7 +97,7 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 				database := db.GetDB()
 				err, created := database.CreateAccount(s, util.RandomString(10))
 				if err != nil {
-					log.Println("Could not create a user: ", err)
+					slog.Error("Could not create a user", "error", err)
 				}
 
 				if created != false {
@@ -105,7 +105,7 @@ func AuthMiddleware(conf *util.AppConfig) wish.Middleware {
 					// Update last IP for the new account
 					database.UpdateAccountLastIPByPkHash(publicKeyHash, ip)
 				} else {
-					log.Println("The user is still empty!")
+					slog.Warn("The user is still empty")
 				}
 
 			}

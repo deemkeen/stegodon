@@ -3,7 +3,7 @@ package profileview
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -634,7 +634,7 @@ func loadProfile(viewerAccountId uuid.UUID, username string) tea.Cmd {
 		// Load notes
 		err, allNotes := database.ReadNotesByUserId(account.Id)
 		if err != nil {
-			log.Printf("Failed to load notes for profile %s: %v", username, err)
+			slog.Error("Failed to load notes for profile", "username", username, "error", err)
 			return profileLoadedMsg{account: account, posts: []domain.Note{}, isFollowing: false}
 		}
 
@@ -654,7 +654,7 @@ func loadProfile(viewerAccountId uuid.UUID, username string) tea.Cmd {
 		// Check follow status
 		isFollowing, err := database.IsFollowingLocal(viewerAccountId, account.Id)
 		if err != nil {
-			log.Printf("Failed to check follow status: %v", err)
+			slog.Error("Failed to check follow status", "error", err)
 			isFollowing = false
 		}
 
@@ -686,7 +686,7 @@ func loadRemoteProfile(viewerAccountId uuid.UUID, actorURI, username, domain str
 		err, remoteAccount := database.ReadRemoteAccountByActorURI(actorURI)
 		if err != nil || remoteAccount == nil {
 			// Try by ID if actorURI lookup fails
-			log.Printf("Failed to load remote account by URI %s: %v", actorURI, err)
+			slog.Error("Failed to load remote account by URI", "actor", actorURI, "error", err)
 			return remoteProfileLoadedMsg{err: fmt.Errorf("remote user not found")}
 		}
 
@@ -798,7 +798,7 @@ func toggleFollow(viewerAccountId uuid.UUID, profileUser *domain.Account, isFoll
 				CreatedAt:        time.Now(),
 			}
 			if err := database.CreateNotification(notification); err != nil {
-				log.Printf("Failed to create follow notification: %v", err)
+				slog.Error("Failed to create follow notification", "error", err)
 			}
 		}
 
@@ -835,7 +835,7 @@ func toggleRemoteFollow(viewerAccountId uuid.UUID, remoteUser *domain.RemoteAcco
 			// Send Undo activity if AP is enabled
 			if conf.Conf.WithAp {
 				if err := activitypub.SendUndo(localAccount, existingFollow, remoteUser, conf); err != nil {
-					log.Printf("Warning: Failed to send Undo activity: %v", err)
+					slog.Warn("Failed to send Undo activity", "error", err)
 					// Continue with local delete even if remote notification fails
 				}
 			}

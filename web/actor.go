@@ -1,13 +1,14 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
-	"strings"
-
 	"github.com/deemkeen/stegodon/db"
+	"github.com/deemkeen/stegodon/domain"
 	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"
 )
@@ -28,9 +29,53 @@ func GetActor(actor string, conf *util.AppConfig) (error, string) {
 	if err != nil {
 		return err, "{}"
 	}
+	doc, err := buildActorJSON(acc, conf.Conf.SslDomain)
+	if err != nil {
+		return err, "{}"
+	}
+	return nil, doc
+}
 
+type actorImage struct {
+	Type      string `json:"type"`
+	MediaType string `json:"mediaType"`
+	URL       string `json:"url"`
+}
+
+type actorEndpoints struct {
+	SharedInbox string `json:"sharedInbox"`
+}
+
+type actorPublicKey struct {
+	ID           string `json:"id"`
+	Owner        string `json:"owner"`
+	PublicKeyPem string `json:"publicKeyPem"`
+}
+
+type actorDocument struct {
+	Context                   []string       `json:"@context"`
+	ID                        string         `json:"id"`
+	Type                      string         `json:"type"`
+	PreferredUsername         string         `json:"preferredUsername"`
+	Name                      string         `json:"name"`
+	Summary                   string         `json:"summary"`
+	Inbox                     string         `json:"inbox"`
+	Outbox                    string         `json:"outbox"`
+	Followers                 string         `json:"followers"`
+	Following                 string         `json:"following"`
+	URL                       string         `json:"url"`
+	ManuallyApprovesFollowers bool           `json:"manuallyApprovesFollowers"`
+	Discoverable              bool           `json:"discoverable"`
+	Icon                      actorImage     `json:"icon"`
+	Endpoints                 actorEndpoints `json:"endpoints"`
+	PublicKey                 actorPublicKey `json:"publicKey"`
+}
+
+// buildActorJSON renders the ActivityPub Person document for a local account.
+// It is marshalled with encoding/json: display name and bio are user input and
+// must not be able to break out of their JSON strings and add fields.
+func buildActorJSON(acc *domain.Account, sslDomain string) (string, error) {
 	username := acc.Username
-	pubKey := strings.ReplaceAll(acc.WebPublicKey, "\n", "\\n")
 
 	// Use DisplayName if available, otherwise use username
 	displayName := acc.DisplayName
@@ -38,63 +83,44 @@ func GetActor(actor string, conf *util.AppConfig) (error, string) {
 		displayName = username
 	}
 
-	// Escape any quotes in summary for JSON
-	summary := strings.ReplaceAll(acc.Summary, "\"", "\\\"")
-	summary = strings.ReplaceAll(summary, "\n", "\\n")
-
 	// Use custom avatar if set, otherwise fall back to default logo
-	var avatarURL string
+	avatarURL := fmt.Sprintf("https://%s/static/stegologo.png", sslDomain)
 	if acc.AvatarURL != "" {
 		// AvatarURL is a relative path like /avatars/uuid.png
-		avatarURL = fmt.Sprintf("https://%s%s", conf.Conf.SslDomain, acc.AvatarURL)
-	} else {
-		avatarURL = fmt.Sprintf("https://%s/static/stegologo.png", conf.Conf.SslDomain)
+		avatarURL = fmt.Sprintf("https://%s%s", sslDomain, acc.AvatarURL)
 	}
 
-	return nil, fmt.Sprintf(
-		`{
-					"@context": [
-						"https://www.w3.org/ns/activitystreams",
-						"https://w3id.org/security/v1"
-					],
+	actorID := getIRI(sslDomain, username, id)
+	doc := actorDocument{
+		Context:           []string{"https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"},
+		ID:                actorID,
+		Type:              "Person",
+		PreferredUsername: username,
+		Name:              displayName,
+		// summary is HTML in ActivityPub; the bio is plain text
+		Summary:      util.SafeText(acc.Summary),
+		Inbox:        getIRI(sslDomain, username, inbox),
+		Outbox:       getIRI(sslDomain, username, outbox),
+		Followers:    getIRI(sslDomain, username, followers),
+		Following:    getIRI(sslDomain, username, following),
+		URL:          fmt.Sprintf("https://%s/u/%s", sslDomain, username),
+		Discoverable: true,
+		Icon:         actorImage{Type: "Image", MediaType: "image/png", URL: avatarURL},
+		Endpoints:    actorEndpoints{SharedInbox: getIRI(sslDomain, username, sharedInbox)},
+		PublicKey: actorPublicKey{
+			ID:           actorID + "#main-key",
+			Owner:        actorID,
+			PublicKeyPem: acc.WebPublicKey,
+		},
+	}
 
-					"id": "%s",
-					"type": "Person",
-					"preferredUsername": "%s",
-					"name" : "%s",
-					"summary": "%s",
-					"inbox": "%s",
-					"outbox": "%s",
-					"followers": "%s",
-					"following": "%s",
-					"url": "%s",
-  					"manuallyApprovesFollowers": false,
-					"discoverable": true,
-					"icon": {
-						"type": "Image",
-						"mediaType": "image/png",
-						"url": "%s"
-					},
-  					"endpoints": {
-    					"sharedInbox": "%s"
-  					},
-					"publicKey": {
-						"id": "%s#main-key",
-						"owner": "%s",
-						"publicKeyPem": "%s"
-					}
-				}`,
-		getIRI(conf.Conf.SslDomain, username, id),
-		username, displayName, summary,
-		getIRI(conf.Conf.SslDomain, username, inbox),
-		getIRI(conf.Conf.SslDomain, username, outbox),
-		getIRI(conf.Conf.SslDomain, username, followers),
-		getIRI(conf.Conf.SslDomain, username, following),
-		fmt.Sprintf("https://%s/u/%s", conf.Conf.SslDomain, username),
-		avatarURL,
-		getIRI(conf.Conf.SslDomain, username, sharedInbox),
-		getIRI(conf.Conf.SslDomain, username, id),
-		getIRI(conf.Conf.SslDomain, username, id), pubKey)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 func getIRI(domain string, username string, action action) string {

@@ -11,7 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"html"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -58,7 +58,7 @@ type RsaKeyPair struct {
 }
 
 func LogPublicKey(s ssh.Session) {
-	log.Printf("%s@%s opened a new ssh-session..", s.User(), s.LocalAddr())
+	slog.Info("New SSH session opened", "username", s.User(), "addr", s.LocalAddr())
 }
 
 func PublicKeyToString(s ssh.PublicKey) string {

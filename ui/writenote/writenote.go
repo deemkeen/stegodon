@@ -2,7 +2,7 @@ package writenote
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -159,7 +159,7 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 		// Use CreateNoteWithReply to support replies
 		noteId, err := database.CreateNoteWithReply(note.UserId, note.Message, note.InReplyToURI)
 		if err != nil {
-			log.Println("Note could not be saved!")
+			slog.Error("Note could not be saved")
 			return common.UpdateNoteList
 		}
 
@@ -205,7 +205,7 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 								CreatedAt:        time.Now(),
 							}
 							if err := database.CreateNotification(notification); err != nil {
-								log.Printf("Failed to create reply notification: %v", err)
+								slog.Error("Failed to create reply notification", "error", err)
 							}
 						}
 					}
@@ -244,7 +244,7 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 									CreatedAt:        time.Now(),
 								}
 								if err := database.CreateNotification(notification); err != nil {
-									log.Printf("Failed to create mention notification: %v", err)
+									slog.Error("Failed to create mention notification", "error", err)
 								}
 							}
 						}
@@ -260,14 +260,14 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 			for _, tag := range hashtags {
 				hashtagId, err := database.CreateOrUpdateHashtag(tag)
 				if err != nil {
-					log.Printf("Failed to create/update hashtag %s: %v", tag, err)
+					slog.Error("Failed to create/update hashtag", "hashtag", tag, "error", err)
 					continue
 				}
 				hashtagIds = append(hashtagIds, hashtagId)
 			}
 			if len(hashtagIds) > 0 {
 				if err := database.LinkNoteHashtags(noteId, hashtagIds); err != nil {
-					log.Printf("Failed to link hashtags to note: %v", err)
+					slog.Error("Failed to link hashtags to note", "error", err)
 				}
 			}
 		}
@@ -277,21 +277,21 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 			// Get the created note from database with actual ID, timestamps, and reply info
 			err, createdNote := database.ReadNoteIdWithReplyInfo(noteId)
 			if err != nil {
-				log.Printf("Failed to read created note for federation: %v", err)
+				slog.Error("Failed to read created note for federation", "error", err)
 				return
 			}
 
 			// Get the account
 			err, account := database.ReadAccById(note.UserId)
 			if err != nil {
-				log.Printf("Failed to get account for federation: %v", err)
+				slog.Error("Failed to get account for federation", "error", err)
 				return
 			}
 
 			// Get config
 			conf, err := util.ReadConf()
 			if err != nil {
-				log.Printf("Failed to read config for federation: %v", err)
+				slog.Error("Failed to read config for federation", "error", err)
 				return
 			}
 
@@ -302,9 +302,9 @@ func createNoteModelCmd(note *domain.SaveNote) tea.Cmd {
 
 			// Send Create activity to all followers with the actual note from database
 			if err := activitypub.SendCreate(createdNote, account, conf); err != nil {
-				log.Printf("Failed to federate note: %v", err)
+				slog.Error("Failed to federate note", "error", err)
 			} else {
-				log.Printf("Note federated successfully for %s", account.Username)
+				slog.Info("Note federated successfully", "username", account.Username)
 			}
 		}()
 
@@ -319,11 +319,11 @@ func updateNoteModelCmd(noteId uuid.UUID, message string) tea.Cmd {
 		// Update note in database
 		err := database.UpdateNote(noteId, message)
 		if err != nil {
-			log.Printf("Note could not be updated: %v", err)
+			slog.Error("Note could not be updated", "error", err)
 			return common.UpdateNoteList
 		}
 
-		log.Printf("Note %s updated successfully", noteId)
+		slog.Info("Note updated successfully", "note_id", noteId)
 
 		// Update hashtags for the note
 		// First, we need to unlink old hashtags and link new ones
@@ -335,14 +335,14 @@ func updateNoteModelCmd(noteId uuid.UUID, message string) tea.Cmd {
 			for _, tag := range hashtags {
 				hashtagId, err := database.CreateOrUpdateHashtag(tag)
 				if err != nil {
-					log.Printf("Failed to create/update hashtag %s: %v", tag, err)
+					slog.Error("Failed to create/update hashtag", "hashtag", tag, "error", err)
 					continue
 				}
 				hashtagIds = append(hashtagIds, hashtagId)
 			}
 			if len(hashtagIds) > 0 {
 				if err := database.LinkNoteHashtags(noteId, hashtagIds); err != nil {
-					log.Printf("Failed to link hashtags to note: %v", err)
+					slog.Error("Failed to link hashtags to note", "error", err)
 				}
 			}
 		}
@@ -352,21 +352,21 @@ func updateNoteModelCmd(noteId uuid.UUID, message string) tea.Cmd {
 			// Get the updated note
 			err, note := database.ReadNoteId(noteId)
 			if err != nil {
-				log.Printf("Failed to get note for federation: %v", err)
+				slog.Error("Failed to get note for federation", "error", err)
 				return
 			}
 
 			// Get the account
 			err, account := database.ReadAccByUsername(note.CreatedBy)
 			if err != nil {
-				log.Printf("Failed to get account for federation: %v", err)
+				slog.Error("Failed to get account for federation", "error", err)
 				return
 			}
 
 			// Get config
 			conf, err := util.ReadConf()
 			if err != nil {
-				log.Printf("Failed to read config for federation: %v", err)
+				slog.Error("Failed to read config for federation", "error", err)
 				return
 			}
 
@@ -377,9 +377,9 @@ func updateNoteModelCmd(noteId uuid.UUID, message string) tea.Cmd {
 
 			// Send Update activity to all followers
 			if err := activitypub.SendUpdate(note, account, conf); err != nil {
-				log.Printf("Failed to federate note update: %v", err)
+				slog.Error("Failed to federate note update", "error", err)
 			} else {
-				log.Printf("Note update federated successfully for %s", account.Username)
+				slog.Info("Note update federated successfully", "username", account.Username)
 			}
 		}()
 
@@ -400,7 +400,7 @@ func loadServerMessage() tea.Cmd {
 		database := db.GetDB()
 		err, msg := database.ReadServerMessage()
 		if err != nil {
-			log.Printf("Failed to load server message: %v", err)
+			slog.Error("Failed to load server message", "error", err)
 			return serverMessageLoadedMsg{message: nil}
 		}
 		return serverMessageLoadedMsg{message: msg}

@@ -2,7 +2,7 @@ package terms
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -118,7 +118,7 @@ func loadTermsAndConditions() tea.Cmd {
 	return func() tea.Msg {
 		err, terms := db.GetDB().GetCurrentTermsAndConditions()
 		if err != nil {
-			log.Printf("Failed to load terms and conditions: %v", err)
+			slog.Error("Failed to load terms and conditions", "error", err)
 			return termsLoadedMsg{content: "Terms and conditions could not be loaded."}
 		}
 		return termsLoadedMsg{content: terms.Content}
@@ -130,7 +130,7 @@ func acceptTermsAndConditions(userId uuid.UUID) tea.Cmd {
 	return func() tea.Msg {
 		err := db.GetDB().RecordUserTermsAcceptance(userId)
 		if err != nil {
-			log.Printf("Failed to record terms acceptance: %v", err)
+			slog.Error("Failed to record terms acceptance", "error", err)
 			return termsAcceptanceErrorMsg{err: err}
 		}
 		return TermsAcceptedMsg{}

@@ -14,7 +14,7 @@ import (
 	"github.com/deemkeen/stegodon/util"
 	"github.com/deemkeen/stegodon/web"
 	"github.com/google/uuid"
-	"log"
+	"log/slog"
 )
 
 var (
@@ -219,8 +219,7 @@ func followRemoteUser(accountId uuid.UUID, username, domain string) error {
 		return err // Return error as-is (without wrapping) so "already following" message works
 	}
 
-	log.Printf("Successfully sent follow request from %s to %s@%s (%s)",
-		localAccount.Username, username, domain, actorURI)
+	slog.Info("Successfully sent follow request", "username", localAccount.Username, "target", username+"@"+domain, "actor", actorURI)
 
 	return nil
 }

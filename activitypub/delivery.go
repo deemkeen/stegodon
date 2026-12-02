@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -24,7 +24,7 @@ type DeliveryDeps struct {
 // StartDeliveryWorker starts a background worker that processes the delivery queue.
 // Returns a stop function that can be called to gracefully stop the worker.
 func StartDeliveryWorker(conf *util.AppConfig) func() {
-	log.Println("Starting ActivityPub delivery worker...")
+	slog.Info("Starting ActivityPub delivery worker", "component", "delivery")
 
 	ticker := time.NewTicker(10 * time.Second)
 	stop := make(chan struct{})
@@ -36,7 +36,7 @@ func StartDeliveryWorker(conf *util.AppConfig) func() {
 				processDeliveryQueue(conf)
 			case <-stop:
 				ticker.Stop()
-				log.Println("ActivityPub delivery worker stopped")
+				slog.Info("ActivityPub delivery worker stopped", "component", "delivery")
 				return
 			}
 		}
@@ -65,7 +65,7 @@ func processDeliveryQueueWithDeps(conf *util.AppConfig, deps *DeliveryDeps) {
 	// Get pending deliveries (max 50 at a time)
 	err, items := database.ReadPendingDeliveries(50)
 	if err != nil {
-		log.Printf("DeliveryWorker: Failed to read queue: %v", err)
+		slog.Error("Failed to read delivery queue", "component", "delivery", "error", err)
 		return
 	}
 
@@ -73,7 +73,7 @@ func processDeliveryQueueWithDeps(conf *util.AppConfig, deps *DeliveryDeps) {
 		return
 	}
 
-	log.Printf("DeliveryWorker: Processing %d pending deliveries", len(*items))
+	slog.Info("Processing pending deliveries", "component", "delivery", "count", len(*items))
 
 	for _, item := range *items {
 		if err := deliverActivityWithDeps(&item, conf, deps); err != nil {
@@ -84,16 +84,15 @@ func processDeliveryQueueWithDeps(conf *util.AppConfig, deps *DeliveryDeps) {
 
 			if item.Attempts >= 10 {
 				// Give up after 10 attempts
-				log.Printf("DeliveryWorker: Giving up on delivery to %s after %d attempts", item.InboxURI, item.Attempts)
+				slog.Warn("Giving up on delivery", "component", "delivery", "inbox", item.InboxURI, "attempts", item.Attempts)
 				database.DeleteDelivery(item.Id)
 			} else {
-				log.Printf("DeliveryWorker: Delivery to %s failed (attempt %d), retry in %dm: %v",
-					item.InboxURI, item.Attempts, backoffMinutes, err)
+				slog.Warn("Delivery failed, will retry", "component", "delivery", "inbox", item.InboxURI, "attempts", item.Attempts, "retry_in_minutes", backoffMinutes, "error", err)
 				database.UpdateDeliveryAttempt(item.Id, item.Attempts, item.NextRetryAt)
 			}
 		} else {
 			// Successful delivery - remove from queue
-			log.Printf("DeliveryWorker: Successfully delivered to %s", item.InboxURI)
+			slog.Info("Delivered activity", "component", "delivery", "inbox", item.InboxURI)
 			database.DeleteDelivery(item.Id)
 		}
 	}

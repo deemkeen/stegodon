@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"log"
+	"log/slog"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/wish/v2"
@@ -36,7 +36,7 @@ func TeaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
 
 	err, acc := db.GetDB().ReadAccBySession(s)
 	if err != nil {
-		log.Println("Could not retrieve the user:", err)
+		slog.Error("Could not retrieve the user", "error", err)
 		return nil, nil
 	}
 

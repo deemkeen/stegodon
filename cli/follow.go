@@ -2,7 +2,7 @@ package cli
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -132,7 +132,7 @@ func (h *Handler) handleLocalFollow(username string) error {
 			CreatedAt:        time.Now(),
 		}
 		if err := h.db.CreateNotification(notification); err != nil {
-			log.Printf("CLI: Failed to create follow notification: %v", err)
+			slog.Error("Failed to create follow notification", "component", "cli", "error", err)
 		}
 
 		// Output response
@@ -172,7 +172,7 @@ func (h *Handler) handleRemoteFollow(username, domain string) error {
 	// Check if we have this remote account cached
 	dbErr, remoteAccount := h.db.ReadRemoteAccountByActorURI(actorURI)
 	if dbErr != nil {
-		log.Printf("CLI: Error looking up remote account: %v", dbErr)
+		slog.Error("Error looking up remote account", "component", "cli", "error", dbErr)
 	}
 
 	// Check if already following
@@ -184,13 +184,13 @@ func (h *Handler) handleRemoteFollow(username, domain string) error {
 				// Send Undo activity
 				go func() {
 					if err := activitypub.SendUndo(h.account, existingFollow, remoteAccount, h.conf); err != nil {
-						log.Printf("CLI: Failed to send Undo (unfollow): %v", err)
+						slog.Error("Failed to send Undo (unfollow)", "component", "cli", "error", err)
 					}
 				}()
 
 				// Delete the follow record
 				if err := h.db.DeleteFollowByURI(existingFollow.URI); err != nil {
-					log.Printf("CLI: Failed to delete follow record: %v", err)
+					slog.Error("Failed to delete follow record", "component", "cli", "error", err)
 				}
 
 				// Output response
@@ -209,13 +209,13 @@ func (h *Handler) handleRemoteFollow(username, domain string) error {
 				// Follow is pending - cancel it
 				go func() {
 					if err := activitypub.SendUndo(h.account, existingFollow, remoteAccount, h.conf); err != nil {
-						log.Printf("CLI: Failed to send Undo (cancel pending follow): %v", err)
+						slog.Error("Failed to send Undo (cancel pending follow)", "component", "cli", "error", err)
 					}
 				}()
 
 				// Delete the follow record
 				if err := h.db.DeleteFollowByURI(existingFollow.URI); err != nil {
-					log.Printf("CLI: Failed to delete follow record: %v", err)
+					slog.Error("Failed to delete follow record", "component", "cli", "error", err)
 				}
 
 				// Output response

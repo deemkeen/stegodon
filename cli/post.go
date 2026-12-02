@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -160,7 +160,7 @@ func (h *Handler) handlePost(args []string) error {
 				CreatedAt:        time.Now(),
 			}
 			if err := h.db.CreateNotification(notification); err != nil {
-				log.Printf("CLI: Failed to create reply notification: %v", err)
+				slog.Error("Failed to create reply notification", "component", "cli", "error", err)
 			}
 		}
 	}
@@ -199,7 +199,7 @@ func (h *Handler) handlePost(args []string) error {
 						CreatedAt:        time.Now(),
 					}
 					if err := h.db.CreateNotification(notification); err != nil {
-						log.Printf("CLI: Failed to create mention notification: %v", err)
+						slog.Error("Failed to create mention notification", "component", "cli", "error", err)
 					}
 				}
 			}
@@ -216,15 +216,15 @@ func (h *Handler) handlePost(args []string) error {
 		// Get the created note from database
 		err, createdNote := h.db.ReadNoteIdWithReplyInfo(noteId)
 		if err != nil {
-			log.Printf("CLI: Failed to read created note for federation: %v", err)
+			slog.Error("Failed to read created note for federation", "component", "cli", "error", err)
 			return
 		}
 
 		// Send Create activity to all followers
 		if err := activitypub.SendCreate(createdNote, h.account, h.conf); err != nil {
-			log.Printf("CLI: Failed to federate note: %v", err)
+			slog.Error("Failed to federate note", "component", "cli", "error", err)
 		} else {
-			log.Printf("CLI: Note federated successfully for %s", h.account.Username)
+			slog.Info("Note federated successfully", "component", "cli", "username", h.account.Username)
 		}
 	}()
 

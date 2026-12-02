@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -34,6 +37,33 @@ func headToGetWrapper(h http.Handler) http.Handler {
 	})
 }
 
+// HTTP server timeouts. Without them a client can hold connections open forever
+// (slowloris) by sending headers or bodies byte by byte.
+const (
+	httpReadHeaderTimeout = 10 * time.Second
+	httpReadTimeout       = 30 * time.Second // whole request incl. avatar uploads
+	httpWriteTimeout      = 60 * time.Second
+	httpIdleTimeout       = 120 * time.Second
+	httpMaxHeaderBytes    = 64 << 10
+)
+
+// listenAddr joins host and port; an empty host listens on all interfaces.
+func listenAddr(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout,
+		IdleTimeout:       httpIdleTimeout,
+		MaxHeaderBytes:    httpMaxHeaderBytes,
+	}
+}
+
 // App represents the main application with all its servers and dependencies
 type App struct {
 	config             *util.AppConfig
@@ -53,68 +83,15 @@ func New(conf *util.AppConfig) (*App, error) {
 
 // Initialize sets up the database, runs migrations, and initializes servers
 func (a *App) Initialize() error {
-	// Run database migrations
-	log.Println("Running database migrations...")
-	database := db.GetDB()
-	if err := database.RunActivityPubMigrations(); err != nil {
-		log.Printf("Warning: Migration errors (may be normal if tables exist): %v", err)
-	}
-	log.Println("Database migrations complete")
-
-	// Run key format migration (PKCS#1 to PKCS#8)
-	log.Println("Checking for key format migration...")
-	if err := database.MigrateKeysToPKCS8(); err != nil {
-		log.Printf("Warning: Key migration encountered errors: %v", err)
-		log.Println("You may need to manually review the migration. See logs above for details.")
-	} else {
-		log.Println("Key format migration complete")
-	}
-
-	// Run duplicate follows cleanup migration
-	log.Println("Checking for duplicate follows...")
-	if err := database.MigrateDuplicateFollows(); err != nil {
-		log.Printf("Warning: Duplicate follows migration encountered errors: %v", err)
-		log.Println("You may need to manually review the migration. See logs above for details.")
-	} else {
-		log.Println("Duplicate follows migration complete")
-	}
-
-	// Run local reply counts migration
-	log.Println("Checking for uncounted local replies...")
-	if err := database.MigrateLocalReplyCounts(); err != nil {
-		log.Printf("Warning: Local reply counts migration encountered errors: %v", err)
-	} else {
-		log.Println("Local reply counts migration complete")
-	}
-
-	// Run performance indexes migration
-	if err := database.MigratePerformanceIndexes(); err != nil {
-		log.Printf("Warning: Performance indexes migration encountered errors: %v", err)
-	}
-
-	// Run FTS5 search index migration
-	if err := database.MigrateFTS5Search(); err != nil {
-		log.Printf("Warning: FTS5 search migration encountered errors: %v", err)
-	}
-
-	// Run orphan activities cleanup migration (fixes bug where Create activities
-	// were stored before checking follow relationships)
-	log.Println("Checking for orphan activities...")
-	if err := database.MigrateOrphanActivities(); err != nil {
-		log.Printf("Warning: Orphan activities migration encountered errors: %v", err)
-	} else {
-		log.Println("Orphan activities migration complete")
-	}
-
-	// Cleanup expired IP bans (IP addresses older than 60 days are cleared)
-	database.CleanupExpiredIPBans()
+	// Bring the database schema up to date (data migrations run only once)
+	db.GetDB().RunStartupMigrations()
 
 	// Initialize SSH server
 	sshKeyPath := util.ResolveFilePathWithSubdir(".ssh", "stegodonhostkey")
-	log.Printf("Using SSH host key at: %s", sshKeyPath)
+	slog.Info("Using SSH host key", "path", sshKeyPath)
 
 	sshServer, err := wish.NewServer(
-		wish.WithAddress(fmt.Sprintf("%s:%d", a.config.Conf.Host, a.config.Conf.SshPort)),
+		wish.WithAddress(listenAddr(a.config.Conf.Host, a.config.Conf.SshPort)),
 		wish.WithHostKeyPath(sshKeyPath),
 		wish.WithPublicKeyAuth(func(ssh.Context, ssh.PublicKey) bool { return true }),
 		wish.WithMiddleware(
@@ -136,10 +113,9 @@ func (a *App) Initialize() error {
 		return fmt.Errorf("failed to initialize HTTP router: %w", err)
 	}
 
-	a.httpServer = &http.Server{
-		Addr:    fmt.Sprintf(":%d", a.config.Conf.HttpPort),
-		Handler: headToGetWrapper(router),
-	}
+	// Bind to the configured host like the SSH server does (it used to listen on
+	// all interfaces regardless of STEGODON_HOST)
+	a.httpServer = newHTTPServer(listenAddr(a.config.Conf.Host, a.config.Conf.HttpPort), headToGetWrapper(router))
 
 	return nil
 }
@@ -155,7 +131,7 @@ func (a *App) Start() error {
 	signal.Notify(a.done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 
 	// Start SSH server
-	log.Printf("Starting SSH server on %s:%d", a.config.Conf.Host, a.config.Conf.SshPort)
+	slog.Info("Starting SSH server", "host", a.config.Conf.Host, "port", a.config.Conf.SshPort)
 	go func() {
 		if err := a.sshServer.ListenAndServe(); err != nil && err != ssh.ErrServerClosed {
 			log.Fatalf("SSH server error: %v", err)
@@ -163,7 +139,7 @@ func (a *App) Start() error {
 	}()
 
 	// Start HTTP server
-	log.Printf("Starting HTTP server on %s:%d", a.config.Conf.Host, a.config.Conf.HttpPort)
+	slog.Info("Starting HTTP server", "host", a.config.Conf.Host, "port", a.config.Conf.HttpPort)
 	go func() {
 		if err := a.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("HTTP server error: %v", err)
@@ -172,14 +148,14 @@ func (a *App) Start() error {
 
 	// Wait for shutdown signal
 	<-a.done
-	log.Println("Shutdown signal received")
+	slog.Info("Shutdown signal received")
 
 	return a.Shutdown()
 }
 
 // Shutdown gracefully stops all servers with a 30 second timeout
 func (a *App) Shutdown() error {
-	log.Println("Initiating graceful shutdown...")
+	slog.Info("Initiating graceful shutdown")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -188,30 +164,30 @@ func (a *App) Shutdown() error {
 
 	// Stop ActivityPub delivery worker first
 	if a.stopDeliveryWorker != nil {
-		log.Println("Stopping ActivityPub delivery worker...")
+		slog.Info("Stopping ActivityPub delivery worker")
 		a.stopDeliveryWorker()
 	}
 
 	// Shutdown HTTP server (stop accepting new requests)
-	log.Println("Stopping HTTP server...")
+	slog.Info("Stopping HTTP server")
 	if err := a.httpServer.Shutdown(ctx); err != nil {
-		log.Printf("HTTP server shutdown error: %v", err)
+		slog.Error("HTTP server shutdown error", "error", err)
 		shutdownErr = err
 	} else {
-		log.Println("HTTP server stopped gracefully")
+		slog.Info("HTTP server stopped gracefully")
 	}
 
 	// Shutdown SSH server
-	log.Println("Stopping SSH server...")
+	slog.Info("Stopping SSH server")
 	if err := a.sshServer.Shutdown(ctx); err != nil {
-		log.Printf("SSH server shutdown error: %v", err)
+		slog.Error("SSH server shutdown error", "error", err)
 		if shutdownErr == nil {
 			shutdownErr = err
 		}
 	} else {
-		log.Println("SSH server stopped gracefully")
+		slog.Info("SSH server stopped gracefully")
 	}
 
-	log.Println("All servers stopped")
+	slog.Info("All servers stopped")
 	return shutdownErr
 }

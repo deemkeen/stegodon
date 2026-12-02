@@ -3,7 +3,7 @@ package threadview
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -537,7 +537,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.loading = false
 		if msg.err != nil {
 			m.errorMessage = msg.err.Error()
-			log.Printf("Thread load error: %v", msg.err)
+			slog.Error("Thread load error", "error", msg.err)
 		} else {
 			m.ParentPost = msg.parent
 			m.Replies = msg.replies

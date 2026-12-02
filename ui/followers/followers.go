@@ -12,7 +12,7 @@ import (
 	"github.com/deemkeen/stegodon/ui/common"
 	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"
-	"log"
+	"log/slog"
 )
 
 type Model struct {
@@ -170,7 +170,7 @@ func (m Model) View() tea.View {
 			// Local follower - look up in accounts table
 			err, localAcc := database.ReadAccById(follow.AccountId)
 			if err != nil {
-				log.Printf("Failed to read local account: %v", err)
+				slog.Error("Failed to read local account", "error", err)
 				continue
 			}
 			username = "@" + localAcc.Username
@@ -179,7 +179,7 @@ func (m Model) View() tea.View {
 			// Remote follower - look up in remote_accounts table
 			err, remoteAcc := database.ReadRemoteAccountById(follow.AccountId)
 			if err != nil {
-				log.Printf("Failed to read remote account: %v", err)
+				slog.Error("Failed to read remote account", "error", err)
 				continue
 			}
 			username = fmt.Sprintf("@%s@%s", remoteAcc.Username, remoteAcc.Domain)
@@ -230,12 +230,12 @@ func loadFollowers(accountId uuid.UUID) tea.Cmd {
 
 		// Clean up any orphaned follows before loading
 		if err := database.CleanupOrphanedFollows(); err != nil {
-			log.Printf("Warning: Failed to cleanup orphaned follows: %v", err)
+			slog.Warn("Failed to cleanup orphaned follows", "error", err)
 		}
 
 		err, followers := database.ReadFollowersByAccountId(accountId)
 		if err != nil {
-			log.Printf("Failed to load followers: %v", err)
+			slog.Error("Failed to load followers", "error", err)
 			return followersLoadedMsg{followers: []domain.Follow{}}
 		}
 
@@ -304,7 +304,7 @@ func followLocalUserCmd(followerId, targetId uuid.UUID) tea.Cmd {
 					CreatedAt:        time.Now(),
 				}
 				if err := database.CreateNotification(notification); err != nil {
-					log.Printf("Failed to create follow notification: %v", err)
+					slog.Error("Failed to create follow notification", "error", err)
 				}
 			}
 		}

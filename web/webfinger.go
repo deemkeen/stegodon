@@ -65,7 +65,7 @@ func ResolveWebFinger(username, domain string) (string, error) {
 	req.Header.Set("Accept", "application/jrd+json")
 	req.Header.Set("User-Agent", "stegodon/1.0 ActivityPub")
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := util.NewSafeHTTPClient(5 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("webfinger request failed: %w", err)

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -70,7 +70,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	// Verify HTTP signature
 	signature := r.Header.Get("Signature")
 	if signature == "" {
-		log.Printf("Inbox: Missing HTTP signature")
+		slog.Warn("Missing HTTP signature", "component", "inbox")
 		http.Error(w, "Missing signature", http.StatusUnauthorized)
 		return
 	}
@@ -79,7 +79,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	// The signer may be different from the activity actor (e.g., relay forwarding content)
 	signerKeyId := extractKeyIdFromSignature(signature)
 	if signerKeyId == "" {
-		log.Printf("Inbox: Could not extract keyId from signature")
+		slog.Warn("Could not extract keyId from signature", "component", "inbox")
 		http.Error(w, "Invalid signature format", http.StatusUnauthorized)
 		return
 	}
@@ -89,7 +89,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	const maxBodySize = 1 * 1024 * 1024
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodySize))
 	if err != nil {
-		log.Printf("Inbox: Failed to read body: %v", err)
+		slog.Warn("Failed to read request body", "component", "inbox", "error", err)
 		http.Error(w, "Failed to read body", http.StatusBadRequest)
 		return
 	}
@@ -97,7 +97,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 
 	// Check if body was truncated (too large)
 	if len(body) == maxBodySize {
-		log.Printf("Inbox: Request body too large")
+		slog.Warn("Request body too large", "component", "inbox")
 		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -105,17 +105,17 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	// Parse activity
 	var activity Activity
 	if err := json.Unmarshal(body, &activity); err != nil {
-		log.Printf("Inbox: Failed to parse activity: %v", err)
+		slog.Warn("Failed to parse activity", "component", "inbox", "error", err)
 		http.Error(w, "Invalid activity", http.StatusBadRequest)
 		return
 	}
 
-	log.Printf("Inbox: Received %s from %s", activity.Type, activity.Actor)
+	slog.Info("Received activity", "component", "inbox", "activity_type", activity.Type, "actor", activity.Actor)
 
 	// Fetch the signer's actor (may be different from activity actor for relay-forwarded content)
 	signerActor, err := GetOrFetchActorWithDeps(signerActorURI, deps.HTTPClient, deps.Database)
 	if err != nil {
-		log.Printf("Inbox: Failed to fetch signer actor %s: %v", signerActorURI, err)
+		slog.Warn("Failed to fetch signer actor", "component", "inbox", "signer", signerActorURI, "error", err)
 		http.Error(w, "Failed to verify signer", http.StatusBadRequest)
 		return
 	}
@@ -126,7 +126,14 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	// Verify HTTP signature with signer's public key
 	_, err = VerifyRequest(r, signerActor.PublicKeyPem)
 	if err != nil {
-		log.Printf("Inbox: Signature verification failed: %v", err)
+		slog.Warn("Signature verification failed", "component", "inbox", "signer", signerActorURI, "error", err)
+		http.Error(w, "Invalid signature", http.StatusUnauthorized)
+		return
+	}
+
+	// The signature is valid; make sure it is recent and covers this exact body
+	if err := VerifyRequestFreshnessAndBody(r, body, time.Now()); err != nil {
+		slog.Warn("Rejecting stale or mismatched signed request", "component", "inbox", "signer", signerActorURI, "error", err)
 		http.Error(w, "Invalid signature", http.StatusUnauthorized)
 		return
 	}
@@ -146,23 +153,23 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	} else {
 		relay := findRelayByActorDomain(authenticatedActor, database)
 		if relay == nil || !relayForwardableTypes[activity.Type] {
-			log.Printf("Inbox: Rejecting %s: signer %s does not match actor %s", activity.Type, authenticatedActor, activity.Actor)
+			slog.Warn("Rejecting activity: signer does not match actor", "component", "inbox", "activity_type", activity.Type, "signer", authenticatedActor, "actor", activity.Actor)
 			http.Error(w, "Signer does not match actor", http.StatusUnauthorized)
 			return
 		}
 
 		// Signer matches a relay subscription
 		if relay.Paused {
-			log.Printf("Inbox: [RELAY] Blocking content from paused relay %s (signer: %s)", relay.ActorURI, authenticatedActor)
+			slog.Debug("Blocking content from paused relay", "component", "inbox", "relay", relay.ActorURI, "signer", authenticatedActor)
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		log.Printf("Inbox: [RELAY] Accepted %s via active relay %s on behalf of %s", activity.Type, relay.ActorURI, activity.Actor)
+		slog.Debug("Accepted activity via active relay", "component", "inbox", "activity_type", activity.Type, "relay", relay.ActorURI, "actor", activity.Actor)
 
 		// Fetch/cache the original actor; relay content can be processed without it
 		remoteActor, err = GetOrFetchActorWithDeps(activity.Actor, deps.HTTPClient, deps.Database)
 		if err != nil {
-			log.Printf("Inbox: Failed to fetch activity actor %s: %v", activity.Actor, err)
+			slog.Warn("Failed to fetch activity actor", "component", "inbox", "actor", activity.Actor, "error", err)
 		}
 	}
 
@@ -171,7 +178,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	case "Create", "Update":
 		if obj, ok := activity.Object.(map[string]any); ok {
 			if err := checkObjectOrigin(activity.Actor, obj); err != nil {
-				log.Printf("Inbox: Rejecting %s from %s: %v", activity.Type, activity.Actor, err)
+				slog.Warn("Rejecting activity: origin check failed", "component", "inbox", "activity_type", activity.Type, "actor", activity.Actor, "error", err)
 				http.Error(w, "Object origin mismatch", http.StatusUnauthorized)
 				return
 			}
@@ -185,7 +192,7 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 			deletedURI, _ = obj["id"].(string)
 		}
 		if deletedURI != "" && !sameHost(deletedURI, activity.Actor) {
-			log.Printf("Inbox: Rejecting Delete of %s from %s: different host", deletedURI, activity.Actor)
+			slog.Warn("Rejecting Delete of object on different host", "component", "inbox", "object", deletedURI, "actor", activity.Actor)
 			http.Error(w, "Object origin mismatch", http.StatusUnauthorized)
 			return
 		}
@@ -243,14 +250,14 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 				// For Accept activities, still process them - relay status needs updating on re-subscribe
 				if activity.Type == "Accept" {
-					log.Printf("Inbox: Activity %s is duplicate, but processing Accept anyway for relay status", activity.ID)
+					slog.Debug("Duplicate activity, processing Accept anyway for relay status", "component", "inbox", "activity_id", activity.ID)
 				} else {
-					log.Printf("Inbox: Activity %s already processed, returning success", activity.ID)
+					slog.Debug("Activity already processed, returning success", "component", "inbox", "activity_id", activity.ID)
 					w.WriteHeader(http.StatusAccepted)
 					return
 				}
 			} else {
-				log.Printf("Inbox: Failed to store activity: %v", err)
+				slog.Error("Failed to store activity", "component", "inbox", "error", err)
 			}
 			// Don't fail the request, we'll process it anyway
 		}
@@ -260,61 +267,61 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 	switch activity.Type {
 	case "Follow":
 		if err := handleFollowActivityWithDeps(body, username, remoteActor, conf, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Follow: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Follow", "error", err)
 			http.Error(w, "Failed to process Follow", http.StatusInternalServerError)
 			return
 		}
 	case "Undo":
 		if err := handleUndoActivityWithDeps(body, username, remoteActor, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Undo: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Undo", "error", err)
 			http.Error(w, "Failed to process Undo", http.StatusInternalServerError)
 			return
 		}
 	case "Create":
 		if err := handleCreateActivityWithDeps(body, username, isFromRelay, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Create: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Create", "error", err)
 			http.Error(w, "Failed to process Create", http.StatusInternalServerError)
 			return
 		}
 	case "Like":
 		if err := handleLikeActivityWithDeps(body, username, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Like: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Like", "error", err)
 			http.Error(w, "Failed to process Like", http.StatusInternalServerError)
 			return
 		}
 	case "Announce":
 		if err := handleAnnounceActivityWithDeps(body, username, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Announce: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Announce", "error", err)
 			http.Error(w, "Failed to process Announce", http.StatusInternalServerError)
 			return
 		}
 	case "Accept":
 		// Accept activities are confirmations of Follow requests
 		if err := handleAcceptActivityWithDeps(body, username, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Accept: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Accept", "error", err)
 			// Don't fail the request
 		}
 	case "Update":
 		if err := handleUpdateActivityWithDeps(body, username, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Update: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Update", "error", err)
 			http.Error(w, "Failed to process Update", http.StatusInternalServerError)
 			return
 		}
 	case "Delete":
 		if err := handleDeleteActivityWithDeps(body, username, deps); err != nil {
-			log.Printf("Inbox: Failed to handle Delete: %v", err)
+			slog.Warn("Failed to handle activity", "component", "inbox", "activity_type", "Delete", "error", err)
 			http.Error(w, "Failed to process Delete", http.StatusInternalServerError)
 			return
 		}
 	default:
-		log.Printf("Inbox: Unsupported activity type: %s", activity.Type)
+		slog.Warn("Unsupported activity type", "component", "inbox", "activity_type", activity.Type)
 	}
 
 	// Mark activity as processed (only if we stored it above - Announce handles its own storage)
 	if activityRecord != nil {
 		activityRecord.Processed = true
 		if err := database.UpdateActivity(activityRecord); err != nil {
-			log.Printf("Inbox: Failed to update activity: %v", err)
+			slog.Error("Failed to update activity", "component", "inbox", "error", err)
 			// Continue anyway, this is not critical
 		}
 	}
@@ -340,7 +347,7 @@ func handleFollowActivityWithDeps(body []byte, username string, remoteActor *dom
 		return fmt.Errorf("failed to parse Follow activity: %w", err)
 	}
 
-	log.Printf("Inbox: Processing Follow from %s@%s", remoteActor.Username, remoteActor.Domain)
+	slog.Debug("Processing Follow", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain)
 
 	// Get local account
 	database := deps.Database
@@ -353,7 +360,7 @@ func handleFollowActivityWithDeps(body []byte, username string, remoteActor *dom
 	err, existingFollow := database.ReadFollowByAccountIds(remoteActor.Id, localAccount.Id)
 	if err == nil && existingFollow != nil {
 		// Follow already exists, just log and continue to send Accept
-		log.Printf("Inbox: Follow relationship from %s@%s already exists, skipping duplicate", remoteActor.Username, remoteActor.Domain)
+		slog.Debug("Follow relationship already exists, skipping duplicate", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	} else {
 		// Create follow relationship
 		// When remote actor follows local account:
@@ -384,7 +391,7 @@ func handleFollowActivityWithDeps(body []byte, username string, remoteActor *dom
 			CreatedAt:        time.Now(),
 		}
 		if err := database.CreateNotification(notification); err != nil {
-			log.Printf("Inbox: Failed to create follow notification: %v", err)
+			slog.Error("Failed to create follow notification", "component", "inbox", "error", err)
 			// Don't fail the request for notification errors
 		}
 	}
@@ -394,7 +401,7 @@ func handleFollowActivityWithDeps(body []byte, username string, remoteActor *dom
 		return fmt.Errorf("failed to send Accept: %w", err)
 	}
 
-	log.Printf("Inbox: Accepted follow from %s@%s", remoteActor.Username, remoteActor.Domain)
+	slog.Info("Accepted follow", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	return nil
 }
 
@@ -458,13 +465,13 @@ func handleUndoActivityWithDeps(body []byte, username string, remoteActor *domai
 		if err := database.DeleteFollowByURI(obj.ID); err != nil {
 			return fmt.Errorf("failed to delete follow: %w", err)
 		}
-		log.Printf("Inbox: Removed follow from %s@%s", remoteActor.Username, remoteActor.Domain)
+		slog.Info("Removed follow", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	} else if obj.Type == "Like" {
 		// Handle Undo Like
 		// Find the note being unliked
 		err, note := database.ReadNoteByURI(obj.Object)
 		if err != nil || note == nil {
-			log.Printf("Inbox: Note not found for Undo Like object %s", obj.Object)
+			slog.Debug("Note not found for Undo Like", "component", "inbox", "object", obj.Object)
 			return nil // Not an error - note might not exist locally
 		}
 
@@ -475,16 +482,16 @@ func handleUndoActivityWithDeps(body []byte, username string, remoteActor *domai
 
 		// Delete the like
 		if err := database.DeleteLikeByAccountAndNote(remoteActor.Id, note.Id); err != nil {
-			log.Printf("Inbox: Failed to delete like: %v", err)
+			slog.Error("Failed to delete like", "component", "inbox", "error", err)
 			return nil // Don't fail if like doesn't exist
 		}
 
 		// Decrement like count
 		if err := database.DecrementLikeCountByNoteId(note.Id); err != nil {
-			log.Printf("Inbox: Failed to decrement like count: %v", err)
+			slog.Error("Failed to decrement like count", "component", "inbox", "error", err)
 		}
 
-		log.Printf("Inbox: Removed like from %s@%s on note %s", remoteActor.Username, remoteActor.Domain, note.Id)
+		slog.Info("Removed like", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain, "note_id", note.Id)
 	} else if obj.Type == "Announce" {
 		// Handle Undo Announce (unboost)
 		// Verify the actor matches (they can only undo their own boosts)
@@ -497,16 +504,16 @@ func handleUndoActivityWithDeps(body []byte, username string, remoteActor *domai
 		if err == nil && note != nil {
 			// Local note - delete boost by note ID
 			if err := database.DeleteBoostByAccountAndNote(remoteActor.Id, note.Id); err != nil {
-				log.Printf("Inbox: Failed to delete boost: %v", err)
+				slog.Error("Failed to delete boost", "component", "inbox", "error", err)
 				return nil
 			}
 
 			// Decrement boost count on the note
 			if err := database.DecrementBoostCountByNoteId(note.Id); err != nil {
-				log.Printf("Inbox: Failed to decrement boost count: %v", err)
+				slog.Error("Failed to decrement boost count", "component", "inbox", "error", err)
 			}
 
-			log.Printf("Inbox: Removed boost from %s@%s on local note %s", remoteActor.Username, remoteActor.Domain, note.Id)
+			slog.Info("Removed boost on local note", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain, "note_id", note.Id)
 			return nil
 		}
 
@@ -514,28 +521,28 @@ func handleUndoActivityWithDeps(body []byte, username string, remoteActor *domai
 		// This handles boosts from followed remote users on remote posts
 		exists, err := database.HasBoostFromRemote(remoteActor.Id, obj.Object)
 		if err != nil {
-			log.Printf("Inbox: Error checking for remote boost: %v", err)
+			slog.Error("Failed to check for remote boost", "component", "inbox", "error", err)
 			return nil
 		}
 
 		if exists {
 			// Delete the boost by remote account and object URI
 			if err := database.DeleteBoostByRemoteAccountAndObjectURI(remoteActor.Id, obj.Object); err != nil {
-				log.Printf("Inbox: Failed to delete remote boost: %v", err)
+				slog.Error("Failed to delete remote boost", "component", "inbox", "error", err)
 				return nil
 			}
 
 			// Decrement boost count on the activity
 			if err := database.DecrementBoostCountByObjectURI(obj.Object); err != nil {
-				log.Printf("Inbox: Failed to decrement boost count on activity: %v", err)
+				slog.Error("Failed to decrement boost count on activity", "component", "inbox", "error", err)
 			}
 
-			log.Printf("Inbox: Removed boost from %s@%s on remote post %s", remoteActor.Username, remoteActor.Domain, obj.Object)
+			slog.Info("Removed boost on remote post", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain, "object", obj.Object)
 			return nil
 		}
 
 		// Neither local note nor remote boost found - that's fine, just log and continue
-		log.Printf("Inbox: No boost found for Undo Announce object %s from %s@%s", obj.Object, remoteActor.Username, remoteActor.Domain)
+		slog.Debug("No boost found for Undo Announce", "component", "inbox", "object", obj.Object, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	}
 
 	return nil
@@ -578,11 +585,11 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 		return fmt.Errorf("failed to parse Create activity: %w", err)
 	}
 
-	log.Printf("Inbox: Received post from %s", create.Actor)
+	slog.Debug("Received post", "component", "inbox", "actor", create.Actor)
 
 	// Log if this is a reply
 	if create.Object.InReplyTo != "" {
-		log.Printf("Inbox: Post is a reply to %s", create.Object.InReplyTo)
+		slog.Debug("Post is a reply", "component", "inbox", "in_reply_to", create.Object.InReplyTo)
 	}
 
 	database := deps.Database
@@ -590,33 +597,33 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 	// Get the local account
 	err, localAccount := database.ReadAccByUsername(username)
 	if err != nil {
-		log.Printf("Inbox: Failed to get local account %s: %v", username, err)
+		slog.Error("Failed to get local account", "component", "inbox", "username", username, "error", err)
 		return fmt.Errorf("failed to get local account: %w", err)
 	}
-	log.Printf("Inbox: Local account: %s (ID: %s)", localAccount.Username, localAccount.Id)
+	slog.Debug("Resolved local account", "component", "inbox", "username", localAccount.Username, "account_id", localAccount.Id)
 
 	// Get the remote actor (try cache first, fetch if not found)
 	err, remoteActor := database.ReadRemoteAccountByActorURI(create.Actor)
 	if err != nil || remoteActor == nil {
 		// Not in cache, try to fetch it
-		log.Printf("Inbox: Actor %s not cached, fetching...", create.Actor)
+		slog.Debug("Actor not cached, fetching", "component", "inbox", "actor", create.Actor)
 		remoteActor, err = FetchRemoteActorWithDeps(create.Actor, deps.HTTPClient, deps.Database)
 		if err != nil {
-			log.Printf("Inbox: Failed to fetch actor %s: %v", create.Actor, err)
+			slog.Warn("Failed to fetch actor", "component", "inbox", "actor", create.Actor, "error", err)
 			return fmt.Errorf("unknown actor")
 		}
 	}
-	log.Printf("Inbox: Remote actor: %s@%s (ID: %s)", remoteActor.Username, remoteActor.Domain, remoteActor.Id)
+	slog.Debug("Resolved remote actor", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain, "account_id", remoteActor.Id)
 
 	// Check if we follow this actor (skip for relay content - isFromRelay is set when signer != actor)
 	err, follow := database.ReadFollowByAccountIds(localAccount.Id, remoteActor.Id)
 	isFollowing := err == nil && follow != nil
 
 	if isFollowing {
-		log.Printf("Inbox: Accepted post from followed user %s@%s (follow accepted: %v)", remoteActor.Username, remoteActor.Domain, follow.Accepted)
+		slog.Debug("Accepted post from followed user", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain, "follow_accepted", follow.Accepted)
 	} else if isFromRelay {
 		// Relay-forwarded content (signer was different from activity actor)
-		log.Printf("Inbox: Accepting relay-forwarded Create from %s", create.Actor)
+		slog.Debug("Accepting relay-forwarded Create", "component", "inbox", "actor", create.Actor)
 	} else {
 		// Not following - only accept if this is a reply to one of our posts
 		isReplyToOurPost := false
@@ -625,12 +632,12 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 			err, parentNote := database.ReadNoteByURI(create.Object.InReplyTo)
 			if err == nil && parentNote != nil && parentNote.CreatedBy == username {
 				isReplyToOurPost = true
-				log.Printf("Inbox: This is a reply to our post, accepting without follow check")
+				slog.Debug("Reply to our post, accepting without follow check", "component", "inbox")
 			}
 		}
 
 		if !isReplyToOurPost {
-			log.Printf("Inbox: Rejecting Create from %s - not following and not a reply to our post", create.Actor)
+			slog.Warn("Rejecting Create: not following and not a reply to our post", "component", "inbox", "actor", create.Actor)
 			return fmt.Errorf("not following this actor")
 		}
 	}
@@ -639,7 +646,7 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 	// Check for duplicate first
 	err, existingActivity := database.ReadActivityByURI(create.ID)
 	if err == nil && existingActivity != nil {
-		log.Printf("Inbox: Create activity %s already exists, skipping", create.ID)
+		slog.Debug("Create activity already exists, skipping", "component", "inbox", "activity_id", create.ID)
 		return nil
 	}
 
@@ -660,13 +667,13 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 
 	if err := database.CreateActivity(activityRecord); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			log.Printf("Inbox: Create activity %s already processed", create.ID)
+			slog.Debug("Create activity already processed", "component", "inbox", "activity_id", create.ID)
 			return nil
 		}
-		log.Printf("Inbox: Failed to store Create activity: %v", err)
+		slog.Error("Failed to store Create activity", "component", "inbox", "error", err)
 		// Continue processing - notifications etc. can still work
 	} else {
-		log.Printf("Inbox: Stored Create activity %s from %s", create.ID, create.Actor)
+		slog.Info("Stored Create activity", "component", "inbox", "activity_id", create.ID, "actor", create.Actor)
 	}
 
 	// Increment reply count on the parent post if this is a reply
@@ -678,13 +685,13 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 		isDuplicate := err == nil && existingNote != nil
 
 		if isDuplicate {
-			log.Printf("Inbox: Skipping reply count increment - activity %s is a duplicate of local note", create.Object.ID)
+			slog.Debug("Skipping reply count increment: activity duplicates a local note", "component", "inbox", "object", create.Object.ID)
 		} else {
 			if err := database.IncrementReplyCountByURI(create.Object.InReplyTo); err != nil {
-				log.Printf("Inbox: Failed to increment reply count for %s: %v", create.Object.InReplyTo, err)
+				slog.Error("Failed to increment reply count", "component", "inbox", "object", create.Object.InReplyTo, "error", err)
 				// Don't fail the activity processing for this
 			} else {
-				log.Printf("Inbox: Incremented reply count for %s", create.Object.InReplyTo)
+				slog.Debug("Incremented reply count", "component", "inbox", "object", create.Object.InReplyTo)
 			}
 
 			// Create reply notification for the parent note author
@@ -710,7 +717,7 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 						CreatedAt:        time.Now(),
 					}
 					if err := database.CreateNotification(notification); err != nil {
-						log.Printf("Inbox: Failed to create reply notification: %v", err)
+						slog.Error("Failed to create reply notification", "component", "inbox", "error", err)
 					}
 				}
 			}
@@ -751,14 +758,14 @@ func handleCreateActivityWithDeps(body []byte, username string, isFromRelay bool
 								CreatedAt:        time.Now(),
 							}
 							if err := database.CreateNotification(notification); err != nil {
-								log.Printf("Inbox: Failed to create mention notification: %v", err)
+								slog.Error("Failed to create mention notification", "component", "inbox", "error", err)
 							}
 						}
 					}
 				}
 			case "Hashtag":
 				// Hashtags are already included in the stored activity raw JSON
-				log.Printf("Inbox: Post contains hashtag %s", tag.Name)
+				slog.Debug("Post contains hashtag", "component", "inbox", "hashtag", tag.Name)
 			}
 		}
 	}
@@ -778,7 +785,7 @@ func handleLikeActivity(body []byte, username string) error {
 // handleLikeActivityWithDeps processes a Like activity.
 // This version accepts dependencies for testing.
 func handleLikeActivityWithDeps(body []byte, username string, deps *InboxDeps) error {
-	log.Printf("Inbox: Processing Like activity for %s", username)
+	slog.Debug("Processing Like", "component", "inbox", "username", username)
 
 	var likeActivity struct {
 		ID     string `json:"id"`
@@ -806,24 +813,24 @@ func handleLikeActivityWithDeps(body []byte, username string, deps *InboxDeps) e
 	// Find the note being liked by its object_uri
 	err, note := database.ReadNoteByURI(likeActivity.Object)
 	if err != nil || note == nil {
-		log.Printf("Inbox: Note not found for Like object %s: %v", likeActivity.Object, err)
+		slog.Warn("Note not found for Like", "component", "inbox", "object", likeActivity.Object, "error", err)
 		return nil // Not an error - the note might not exist locally
 	}
 
 	// Get or create remote account for the liker using the existing helper
 	remoteAcc, fetchErr := GetOrFetchActorWithDeps(likeActivity.Actor, deps.HTTPClient, database)
 	if fetchErr != nil {
-		log.Printf("Inbox: Could not fetch actor %s for Like: %v", likeActivity.Actor, fetchErr)
+		slog.Warn("Could not fetch actor for Like", "component", "inbox", "actor", likeActivity.Actor, "error", fetchErr)
 		return nil // Not a fatal error
 	}
 
 	// Check if we already have a like from this account on this note (dedupe by account+note)
 	exists, err := database.HasLike(remoteAcc.Id, note.Id)
 	if err != nil {
-		log.Printf("Inbox: Error checking for existing Like: %v", err)
+		slog.Error("Failed to check for existing Like", "component", "inbox", "error", err)
 	}
 	if exists {
-		log.Printf("Inbox: Like from %s on note %s already exists, skipping", likeActivity.Actor, note.Id)
+		slog.Debug("Like already exists, skipping", "component", "inbox", "actor", likeActivity.Actor, "note_id", note.Id)
 		return nil
 	}
 
@@ -842,7 +849,7 @@ func handleLikeActivityWithDeps(body []byte, username string, deps *InboxDeps) e
 
 	// Increment like count on the note
 	if err := database.IncrementLikeCountByNoteId(note.Id); err != nil {
-		log.Printf("Inbox: Failed to increment like count: %v", err)
+		slog.Error("Failed to increment like count", "component", "inbox", "error", err)
 	}
 
 	// Create notification for the note author
@@ -866,11 +873,11 @@ func handleLikeActivityWithDeps(body []byte, username string, deps *InboxDeps) e
 			CreatedAt:        time.Now(),
 		}
 		if err := database.CreateNotification(notification); err != nil {
-			log.Printf("Inbox: Failed to create like notification: %v", err)
+			slog.Error("Failed to create like notification", "component", "inbox", "error", err)
 		}
 	}
 
-	log.Printf("Inbox: Stored Like from %s on note %s", likeActivity.Actor, note.Id)
+	slog.Info("Stored Like", "component", "inbox", "actor", likeActivity.Actor, "note_id", note.Id)
 	return nil
 }
 
@@ -886,7 +893,7 @@ func handleAnnounceActivity(body []byte, username string) error {
 // handleAnnounceActivityWithDeps processes an Announce (boost/reblog) activity.
 // This version accepts dependencies for testing.
 func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDeps) error {
-	log.Printf("Inbox: Processing Announce activity for %s", username)
+	slog.Debug("Processing Announce", "component", "inbox", "username", username)
 
 	var announceActivity struct {
 		ID        string `json:"id"`
@@ -946,7 +953,7 @@ func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDep
 		if relay != nil {
 			// Actor matches a relay subscription
 			if relay.Paused {
-				log.Printf("Inbox: [RELAY] Announce from paused relay %s skipped", relay.ActorURI)
+				slog.Debug("Skipping Announce from paused relay", "component", "inbox", "relay", relay.ActorURI)
 				return nil
 			}
 			// Active relay - handle as relay content
@@ -958,14 +965,14 @@ func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDep
 	// Get or create remote account for the booster using the existing helper
 	remoteAcc, fetchErr := GetOrFetchActorWithDeps(announceActivity.Actor, deps.HTTPClient, database)
 	if fetchErr != nil {
-		log.Printf("Inbox: Could not fetch actor %s for Announce: %v", announceActivity.Actor, fetchErr)
+		slog.Warn("Could not fetch actor for Announce", "component", "inbox", "actor", announceActivity.Actor, "error", fetchErr)
 		return nil // Not a fatal error
 	}
 
 	// Check if the booster is followed by any local user
 	isBoosterFollowed, err := database.IsRemoteAccountFollowed(remoteAcc.Id)
 	if err != nil {
-		log.Printf("Inbox: Error checking if booster is followed: %v", err)
+		slog.Error("Failed to check if booster is followed", "component", "inbox", "error", err)
 	}
 
 	// Standard boost handling - find the note being boosted by its object_uri
@@ -976,18 +983,18 @@ func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDep
 	if !noteExistsLocally {
 		if isBoosterFollowed {
 			// Booster is followed - fetch and store the boosted post, then record the boost
-			log.Printf("Inbox: Boost from followed user %s@%s - fetching boosted post %s", remoteAcc.Username, remoteAcc.Domain, objectURI)
+			slog.Info("Boost from followed user, fetching boosted post", "component", "inbox", "handle", remoteAcc.Username+"@"+remoteAcc.Domain, "object", objectURI)
 			if err := handleFollowedUserBoost(announceActivity.ID, objectURI, embeddedObject, remoteAcc, deps); err != nil {
-				log.Printf("Inbox: Failed to handle boost from followed user: %v", err)
+				slog.Warn("Failed to handle boost from followed user", "component", "inbox", "error", err)
 			}
 			return nil
 		}
 
 		// Not followed and note doesn't exist - ignore
 		if strings.Contains(announceActivity.Actor, "/tag/") || strings.Contains(announceActivity.Actor, "/relay") {
-			log.Printf("Inbox: Ignoring Announce from unsubscribed relay %s (object: %s)", announceActivity.Actor, objectURI)
+			slog.Warn("Ignoring Announce from unsubscribed relay", "component", "inbox", "relay", announceActivity.Actor, "object", objectURI)
 		} else {
-			log.Printf("Inbox: Note not found for Announce object %s and booster not followed: %v", objectURI, err)
+			slog.Debug("Note not found for Announce and booster not followed", "component", "inbox", "object", objectURI, "error", err)
 		}
 		return nil
 	}
@@ -996,10 +1003,10 @@ func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDep
 	// Check if we already have a boost from this account on this note (dedupe by account+note)
 	exists, err := database.HasBoost(remoteAcc.Id, note.Id)
 	if err != nil {
-		log.Printf("Inbox: Error checking for existing Boost: %v", err)
+		slog.Error("Failed to check for existing Boost", "component", "inbox", "error", err)
 	}
 	if exists {
-		log.Printf("Inbox: Boost from %s on note %s already exists, skipping", announceActivity.Actor, note.Id)
+		slog.Debug("Boost already exists, skipping", "component", "inbox", "actor", announceActivity.Actor, "note_id", note.Id)
 		return nil
 	}
 
@@ -1018,7 +1025,7 @@ func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDep
 
 	// Increment boost count on the note
 	if err := database.IncrementBoostCountByNoteId(note.Id); err != nil {
-		log.Printf("Inbox: Failed to increment boost count: %v", err)
+		slog.Error("Failed to increment boost count", "component", "inbox", "error", err)
 	}
 
 	// Create notification for the note author
@@ -1042,11 +1049,11 @@ func handleAnnounceActivityWithDeps(body []byte, username string, deps *InboxDep
 			CreatedAt:        time.Now(),
 		}
 		if err := database.CreateNotification(notification); err != nil {
-			log.Printf("Inbox: Failed to create boost notification: %v", err)
+			slog.Error("Failed to create boost notification", "component", "inbox", "error", err)
 		}
 	}
 
-	log.Printf("Inbox: Stored Boost from %s on note %s", announceActivity.Actor, note.Id)
+	slog.Info("Stored Boost", "component", "inbox", "actor", announceActivity.Actor, "note_id", note.Id)
 	return nil
 }
 
@@ -1058,17 +1065,17 @@ func handleFollowedUserBoost(announceID, objectURI string, embeddedObject map[st
 	// Check if we already have this boost from this remote account
 	exists, err := database.HasBoostFromRemote(booster.Id, objectURI)
 	if err != nil {
-		log.Printf("Inbox: Error checking for existing remote boost: %v", err)
+		slog.Error("Failed to check for existing remote boost", "component", "inbox", "error", err)
 	}
 	if exists {
-		log.Printf("Inbox: Boost from %s@%s on %s already exists, skipping", booster.Username, booster.Domain, objectURI)
+		slog.Debug("Remote boost already exists, skipping", "component", "inbox", "handle", booster.Username+"@"+booster.Domain, "object", objectURI)
 		return nil
 	}
 
 	// Check if we already have the activity stored
 	err, existingActivity := database.ReadActivityByObjectURI(objectURI)
 	if err == nil && existingActivity != nil {
-		log.Printf("Inbox: Boosted object %s already exists as activity, just recording boost", objectURI)
+		slog.Debug("Boosted object already exists as activity, recording boost only", "component", "inbox", "object", objectURI)
 	} else {
 		// Need to fetch and store the boosted content
 		var objectContent map[string]any
@@ -1083,7 +1090,7 @@ func handleFollowedUserBoost(announceID, objectURI string, embeddedObject map[st
 			}
 		} else {
 			// Fetch the object
-			log.Printf("Inbox: Fetching boosted object %s", objectURI)
+			slog.Debug("Fetching boosted object", "component", "inbox", "object", objectURI)
 			fetchedObject, err := fetchActivityPubObject(objectURI, deps.HTTPClient)
 			if err != nil {
 				return fmt.Errorf("failed to fetch boosted object %s: %w", objectURI, err)
@@ -1103,14 +1110,14 @@ func handleFollowedUserBoost(announceID, objectURI string, embeddedObject map[st
 		// Get the object type
 		objectType, _ := objectContent["type"].(string)
 		if objectType != "Note" && objectType != "Article" {
-			log.Printf("Inbox: Boosted object %s is type %s, skipping", objectURI, objectType)
+			slog.Debug("Skipping boosted object of unsupported type", "component", "inbox", "object", objectURI, "object_type", objectType)
 			return nil
 		}
 
 		// Fetch and cache the original author
 		_, err = GetOrFetchActorWithDeps(actorURI, deps.HTTPClient, database)
 		if err != nil {
-			log.Printf("Inbox: Failed to fetch actor %s for boosted content: %v", actorURI, err)
+			slog.Warn("Failed to fetch actor for boosted content", "component", "inbox", "actor", actorURI, "error", err)
 		}
 
 		// Extract inReplyTo and url for storage
@@ -1156,7 +1163,7 @@ func handleFollowedUserBoost(announceID, objectURI string, embeddedObject map[st
 			}
 			// Activity already exists, that's fine
 		} else {
-			log.Printf("Inbox: Stored boosted content %s from %s", objectURI, actorURI)
+			slog.Info("Stored boosted content", "component", "inbox", "object", objectURI, "actor", actorURI)
 		}
 	}
 
@@ -1173,7 +1180,7 @@ func handleFollowedUserBoost(announceID, objectURI string, embeddedObject map[st
 		return fmt.Errorf("failed to store remote boost: %w", err)
 	}
 
-	log.Printf("Inbox: Stored boost from followed user %s@%s on %s", booster.Username, booster.Domain, objectURI)
+	slog.Info("Stored boost from followed user", "component", "inbox", "handle", booster.Username+"@"+booster.Domain, "object", objectURI)
 	return nil
 }
 
@@ -1184,14 +1191,14 @@ func handleRelayAnnounce(announceID, objectURI string, embeddedObject map[string
 	// Check if we already have this announce activity (by activity_uri)
 	err, existingByAnnounce := database.ReadActivityByURI(announceID)
 	if err == nil && existingByAnnounce != nil {
-		log.Printf("Inbox: Relay-forwarded activity %s already exists (matched ID: %s), skipping", announceID, existingByAnnounce.ActivityURI)
+		slog.Debug("Relay-forwarded activity already exists, skipping", "component", "inbox", "activity_id", announceID, "matched_id", existingByAnnounce.ActivityURI)
 		return nil
 	}
 
 	// Check if we already have this object (by object_uri)
 	err, existingActivity := database.ReadActivityByObjectURI(objectURI)
 	if err == nil && existingActivity != nil {
-		log.Printf("Inbox: Relay-forwarded object %s already exists (activity: %s), skipping", objectURI, existingActivity.ActivityURI)
+		slog.Debug("Relay-forwarded object already exists, skipping", "component", "inbox", "object", objectURI, "activity_id", existingActivity.ActivityURI)
 		return nil
 	}
 
@@ -1209,10 +1216,10 @@ func handleRelayAnnounce(announceID, objectURI string, embeddedObject map[string
 		}
 	} else {
 		// Need to fetch the object
-		log.Printf("Inbox: Fetching relay-forwarded object %s", objectURI)
+		slog.Debug("Fetching relay-forwarded object", "component", "inbox", "object", objectURI)
 		fetchedObject, err := fetchActivityPubObject(objectURI, deps.HTTPClient)
 		if err != nil {
-			log.Printf("Inbox: Failed to fetch relay-forwarded object %s: %v", objectURI, err)
+			slog.Warn("Failed to fetch relay-forwarded object", "component", "inbox", "object", objectURI, "error", err)
 			return nil // Not a fatal error
 		}
 		objectContent = fetchedObject
@@ -1224,21 +1231,21 @@ func handleRelayAnnounce(announceID, objectURI string, embeddedObject map[string
 	}
 
 	if actorURI == "" {
-		log.Printf("Inbox: Relay-forwarded object %s has no attributedTo/actor", objectURI)
+		slog.Warn("Relay-forwarded object has no attributedTo/actor", "component", "inbox", "object", objectURI)
 		return nil
 	}
 
 	// Get the object type
 	objectType, _ := objectContent["type"].(string)
 	if objectType != "Note" && objectType != "Article" {
-		log.Printf("Inbox: Relay-forwarded object %s is type %s, skipping", objectURI, objectType)
+		slog.Debug("Skipping relay-forwarded object of unsupported type", "component", "inbox", "object", objectURI, "object_type", objectType)
 		return nil
 	}
 
 	// Fetch and cache the actor
 	_, err = GetOrFetchActorWithDeps(actorURI, deps.HTTPClient, database)
 	if err != nil {
-		log.Printf("Inbox: Failed to fetch actor %s for relay-forwarded content: %v", actorURI, err)
+		slog.Warn("Failed to fetch actor for relay-forwarded content", "component", "inbox", "actor", actorURI, "error", err)
 		// Continue anyway - we can still store the activity
 	}
 
@@ -1283,13 +1290,13 @@ func handleRelayAnnounce(announceID, objectURI string, embeddedObject map[string
 
 	if err := database.CreateActivity(activity); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			log.Printf("Inbox: Relay-forwarded activity %s already exists", announceID)
+			slog.Debug("Relay-forwarded activity already exists", "component", "inbox", "activity_id", announceID)
 			return nil
 		}
 		return fmt.Errorf("failed to store relay-forwarded activity: %w", err)
 	}
 
-	log.Printf("Inbox: Stored relay-forwarded %s from %s", objectType, actorURI)
+	slog.Info("Stored relay-forwarded content", "component", "inbox", "object_type", objectType, "actor", actorURI)
 	return nil
 }
 
@@ -1436,7 +1443,7 @@ func handleAcceptActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		if err := database.UpdateRelayStatus(relay.Id, "active", &now); err != nil {
 			return fmt.Errorf("failed to update relay status: %w", err)
 		}
-		log.Printf("Inbox: Relay %s accepted our subscription", accept.Actor)
+		slog.Info("Relay accepted our subscription", "component", "inbox", "relay", accept.Actor)
 		return nil
 	}
 
@@ -1445,7 +1452,7 @@ func handleAcceptActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		return fmt.Errorf("failed to accept follow: %w", err)
 	}
 
-	log.Printf("Inbox: Follow %s was accepted by %s", followID, accept.Actor)
+	slog.Info("Follow accepted", "component", "inbox", "activity_id", followID, "actor", accept.Actor)
 	return nil
 }
 
@@ -1483,7 +1490,7 @@ func handleUpdateActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		return fmt.Errorf("failed to parse Update object: %w", err)
 	}
 
-	log.Printf("Inbox: Processing Update for %s (type: %s) from %s", objectType.ID, objectType.Type, update.Actor)
+	slog.Debug("Processing Update", "component", "inbox", "object", objectType.ID, "object_type", objectType.Type, "actor", update.Actor)
 
 	database := deps.Database
 
@@ -1494,7 +1501,7 @@ func handleUpdateActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		if err != nil {
 			return fmt.Errorf("failed to fetch updated actor: %w", err)
 		}
-		log.Printf("Inbox: Updated profile for %s@%s", remoteActor.Username, remoteActor.Domain)
+		slog.Info("Updated remote profile", "component", "inbox", "handle", remoteActor.Username+"@"+remoteActor.Domain)
 
 	case "Note", "Article":
 		// Post edit - find the existing activity that contains this Note/Article
@@ -1505,7 +1512,7 @@ func handleUpdateActivityWithDeps(body []byte, username string, deps *InboxDeps)
 			// 1. We followed the user after the original post was created
 			// 2. The Create activity was lost during delivery
 			// In this case, treat the Update as a new post by creating a synthetic Create activity
-			log.Printf("Inbox: Note/Article %s not found for update, creating as new post", objectType.ID)
+			slog.Debug("Note/Article not found for Update, creating as new post", "component", "inbox", "object", objectType.ID)
 
 			newActivity := &domain.Activity{
 				Id:           uuid.New(),
@@ -1524,12 +1531,12 @@ func handleUpdateActivityWithDeps(body []byte, username string, deps *InboxDeps)
 			if err := database.CreateActivity(newActivity); err != nil {
 				// Check if this is a duplicate (already processed this Update)
 				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-					log.Printf("Inbox: Update activity %s already processed", update.ID)
+					slog.Debug("Update activity already processed", "component", "inbox", "activity_id", update.ID)
 					return nil
 				}
 				return fmt.Errorf("failed to create activity from Update: %w", err)
 			}
-			log.Printf("Inbox: Created new post from Update for Note/Article %s", objectType.ID)
+			slog.Info("Created new post from Update", "component", "inbox", "object", objectType.ID)
 			return nil
 		}
 
@@ -1545,10 +1552,10 @@ func handleUpdateActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		if err := database.UpdateActivity(existingActivity); err != nil {
 			return fmt.Errorf("failed to update activity: %w", err)
 		}
-		log.Printf("Inbox: Updated Note/Article %s", objectType.ID)
+		slog.Info("Updated Note/Article", "component", "inbox", "object", objectType.ID)
 
 	default:
-		log.Printf("Inbox: Unsupported Update object type: %s", objectType.Type)
+		slog.Warn("Unsupported Update object type", "component", "inbox", "object_type", objectType.Type)
 	}
 
 	return nil
@@ -1600,18 +1607,18 @@ func handleDeleteActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		return fmt.Errorf("could not determine object URI from Delete activity")
 	}
 
-	log.Printf("Inbox: Processing Delete for %s from %s", objectURI, delete.Actor)
+	slog.Debug("Processing Delete", "component", "inbox", "object", objectURI, "actor", delete.Actor)
 
 	// Check if it's an actor deletion (URI matches the actor)
 	if objectURI == delete.Actor {
 		// Actor deletion - remove all their activities and follows
-		log.Printf("Inbox: Actor %s deleted their account", delete.Actor)
+		slog.Info("Actor deleted their account", "component", "inbox", "actor", delete.Actor)
 
 		// Remove everything the actor posted (posts, replies, boosts, ...)
 		if n, err := database.DeleteActivitiesByActorURI(objectURI); err != nil {
-			log.Printf("Inbox: Failed to delete activities of %s: %v", objectURI, err)
+			slog.Error("Failed to delete activities of actor", "component", "inbox", "actor", objectURI, "error", err)
 		} else if n > 0 {
-			log.Printf("Inbox: Deleted %d activities of %s", n, objectURI)
+			slog.Info("Deleted activities of actor", "component", "inbox", "actor", objectURI, "count", n)
 		}
 
 		// Delete remote account
@@ -1621,13 +1628,13 @@ func handleDeleteActivityWithDeps(body []byte, username string, deps *InboxDeps)
 			database.DeleteFollowsByRemoteAccountId(remoteAcc.Id)
 			// Delete the remote account
 			database.DeleteRemoteAccount(remoteAcc.Id)
-			log.Printf("Inbox: Removed actor %s and all associated data", objectURI)
+			slog.Info("Removed actor and all associated data", "component", "inbox", "actor", objectURI)
 		}
 	} else {
 		// Object deletion (post, note, etc.) - find the activity containing this object
 		err, activity := database.ReadActivityByObjectURI(objectURI)
 		if err != nil || activity == nil {
-			log.Printf("Inbox: Activity with object %s not found for deletion, ignoring", objectURI)
+			slog.Debug("Activity not found for deletion, ignoring", "component", "inbox", "object", objectURI)
 			return nil
 		}
 
@@ -1640,7 +1647,7 @@ func handleDeleteActivityWithDeps(body []byte, username string, deps *InboxDeps)
 		if err := database.DeleteActivity(activity.Id); err != nil {
 			return fmt.Errorf("failed to delete activity: %w", err)
 		}
-		log.Printf("Inbox: Deleted activity containing object %s", objectURI)
+		slog.Info("Deleted activity", "component", "inbox", "object", objectURI)
 	}
 
 	return nil

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"sort"
 	"strings"
@@ -14,7 +16,6 @@ import (
 	"github.com/deemkeen/stegodon/domain"
 	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"
-	"log"
 	"modernc.org/sqlite"
 	sqlitelib "modernc.org/sqlite/lib"
 	"time"
@@ -123,7 +124,7 @@ const (
 func (db *DB) CreateAccount(s ssh.Session, username string) (error, bool) {
 	err, found := db.ReadAccBySession(s)
 	if err != nil {
-		log.Printf("No records for %s found, creating new user..", username)
+		slog.Info("No account found for session, creating new user", "username", username)
 	}
 
 	if found != nil {
@@ -133,7 +134,7 @@ func (db *DB) CreateAccount(s ssh.Session, username string) (error, bool) {
 	keypair := util.GeneratePemKeypair()
 	err2 := db.CreateAccByUsername(s, username, keypair)
 	if err2 != nil {
-		log.Println("Creating new user failed: ", err2)
+		slog.Error("Creating new user failed", "username", username, "error", err2)
 		return err2, false
 	}
 	return nil, true
@@ -224,6 +225,11 @@ func (db *DB) UpdateLoginById(username string, displayName string, summary strin
 	err, existingAcc := db.ReadAccByUsername(username)
 	if err == nil && existingAcc != nil && existingAcc.Id != id {
 		return fmt.Errorf("username '%s' is already taken", username)
+	}
+	if reserved, err := db.IsUsernameReserved(username); err != nil {
+		return err
+	} else if reserved && (existingAcc == nil || existingAcc.Id != id) {
+		return fmt.Errorf("username '%s' belonged to a deleted account and cannot be reused", username)
 	}
 
 	return db.wrapTransaction(func(tx *sql.Tx) error {
@@ -611,7 +617,7 @@ func GetDB() *DB {
 	dbOnce.Do(func() {
 		// Resolve database path (local first, then user config dir)
 		dbPath := util.ResolveFilePath("database.db")
-		log.Printf("Using database at: %s", dbPath)
+		slog.Info("Using database", "path", dbPath)
 
 		// Open database connection. Per-connection PRAGMAs are passed in the DSN so
 		// the driver applies them to every pooled connection, not just the first.
@@ -632,25 +638,29 @@ func GetDB() *DB {
 			// WAL2 not supported, try regular WAL
 			err = db.QueryRow("PRAGMA journal_mode=WAL").Scan(&journalMode)
 			if err != nil {
-				log.Printf("Warning: Failed to enable WAL mode: %v", err)
+				slog.Warn("Failed to enable WAL mode", "error", err)
 			} else {
-				log.Printf("Database journal mode: %s (WAL2 not supported, using WAL)", journalMode)
+				slog.Info("Database journal mode set (WAL2 not supported, using WAL)", "journal_mode", journalMode)
 			}
 		} else {
-			log.Printf("Database journal mode: %s", journalMode)
+			slog.Info("Database journal mode set", "journal_mode", journalMode)
 		}
+
+		// The database holds private keys: keep it (and the WAL/SHM files SQLite
+		// creates with the same mode) readable by the owner only.
+		util.RestrictFilePermissions(dbPath, dbPath+"-wal", dbPath+"-shm")
 
 		// auto_vacuum is a database-level setting (not per connection)
 		db.Exec("PRAGMA auto_vacuum = INCREMENTAL") // Better performance than FULL
 
 		var foreignKeys int
 		if err := db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
-			log.Printf("Warning: foreign key enforcement is not active (foreign_keys=%d, err=%v)", foreignKeys, err)
+			slog.Warn("Foreign key enforcement is not active", "foreign_keys", foreignKeys, "error", err)
 		} else {
-			log.Printf("Database foreign key enforcement active on all connections")
+			slog.Info("Database foreign key enforcement active on all connections")
 		}
 
-		log.Printf("Database initialized with connection pooling (max 25 connections)")
+		slog.Info("Database initialized with connection pooling", "max_connections", 25)
 
 		dbInstance = &DB{db: db}
 
@@ -713,7 +723,7 @@ func (db *DB) createUserTermsAcceptanceTable(tx *sql.Tx) error {
 
 // RunActivityPubMigrations runs ActivityPub-specific migrations
 func (db *DB) RunActivityPubMigrations() error {
-	log.Println("Running ActivityPub migrations...")
+	slog.Info("Running ActivityPub migrations")
 	return db.RunMigrations()
 }
 
@@ -729,7 +739,7 @@ func (db *DB) insertUser(tx *sql.Tx, username string, publicKey string, webKeyPa
 	isAdmin := 0
 	if count == 0 {
 		isAdmin = 1
-		log.Println("Creating first user as admin:", username)
+		slog.Info("Creating first user as admin", "username", username)
 	}
 
 	_, err = tx.Exec(sqlInsertUser, uuid.New(), username, util.PkToHash(publicKey), webKeyPair.Public, webKeyPair.Private, time.Now())
@@ -808,7 +818,7 @@ func (db *DB) wrapTransaction(f func(tx *sql.Tx) error) error {
 	defer cancel()
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
-		log.Printf("error starting transaction: %s", err)
+		slog.Error("Error starting transaction", "error", err)
 		return err
 	}
 	for {
@@ -818,12 +828,12 @@ func (db *DB) wrapTransaction(f func(tx *sql.Tx) error) error {
 			if ok && serr.Code() == sqlitelib.SQLITE_BUSY {
 				continue
 			}
-			log.Printf("error in transaction: %s", err)
+			slog.Error("Error in transaction", "error", err)
 			return err
 		}
 		err = tx.Commit()
 		if err != nil {
-			log.Printf("error committing transaction: %s", err)
+			slog.Error("Error committing transaction", "error", err)
 			return err
 		}
 		break
@@ -1084,7 +1094,7 @@ func (db *DB) CleanupOrphanedFollows() error {
 
 		rowsAffected, _ := result.RowsAffected()
 		if rowsAffected > 0 {
-			log.Printf("Cleaned up %d orphaned follow records", rowsAffected)
+			slog.Info("Cleaned up orphaned follow records", "count", rowsAffected)
 		}
 		return nil
 	})
@@ -2020,8 +2030,37 @@ func (db *DB) CountActiveUsersHalfYear() (int, error) {
 // boosts, notifications, upload tokens and terms acceptance.
 // Remote activities are kept: they are linked by actor_uri, not account_id.
 // Queued deliveries are keyed by actor URI; see DeleteDeliveriesByActor.
+// sqlCreateDeletedUsernamesTable keeps the usernames of deleted accounts.
+// When an account is deleted, its actor is deleted on remote servers too
+// (Delete(Actor)), and Mastodon & co. refuse a new actor at the same URI forever.
+// Handing out the name again would create an account that cannot federate, so
+// it stays reserved.
+const sqlCreateDeletedUsernamesTable = `CREATE TABLE IF NOT EXISTS deleted_usernames(
+	username TEXT PRIMARY KEY COLLATE NOCASE,
+	deleted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)`
+
+// IsUsernameReserved reports whether username belonged to a deleted account (case-insensitive).
+func (db *DB) IsUsernameReserved(username string) (bool, error) {
+	var count int
+	err := db.db.QueryRow(`SELECT COUNT(*) FROM deleted_usernames WHERE username = ?`, username).Scan(&count)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return false, nil
+		}
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (db *DB) DeleteAccount(accountId uuid.UUID) error {
 	id := accountId.String()
+
+	var username string
+	err := db.db.QueryRow("SELECT username FROM accounts WHERE id = ?", id).Scan(&username)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to read account: %w", err)
+	}
 
 	// Collect note IDs first so the search index can be cleaned up afterwards
 	var noteIds []string
@@ -2067,11 +2106,21 @@ func (db *DB) DeleteAccount(accountId uuid.UUID) error {
 			}
 			if _, err := tx.Exec(step.query, args...); err != nil {
 				if step.optional && strings.Contains(err.Error(), "no such") {
-					log.Printf("Warning: failed to delete %s (table/column may not exist): %v", step.name, err)
+					slog.Warn("Failed to delete optional data (table/column may not exist)", "step", step.name, "error", err)
 					continue
 				}
 				return fmt.Errorf("failed to delete %s: %w", step.name, err)
 			}
+		}
+		// Reserve the username so it is never handed out again
+		if username == "" {
+			return nil
+		}
+		if _, err := tx.Exec(sqlCreateDeletedUsernamesTable); err != nil {
+			return fmt.Errorf("failed to create deleted_usernames: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO deleted_usernames(username) VALUES (?)`, username); err != nil {
+			return fmt.Errorf("failed to reserve username: %w", err)
 		}
 		return nil
 	})
@@ -2115,7 +2164,7 @@ func (db *DB) MuteUser(accountId uuid.UUID) error {
 			return fmt.Errorf("failed to mute user: %w", err)
 		}
 
-		log.Printf("Muted user %s and deleted their posts", accountId.String())
+		slog.Info("Muted user and deleted their posts", "account_id", accountId.String())
 		return nil
 	})
 }
@@ -2127,7 +2176,7 @@ func (db *DB) UnmuteUser(accountId uuid.UUID) error {
 		if err != nil {
 			return fmt.Errorf("failed to unmute user: %w", err)
 		}
-		log.Printf("Unmuted user %s", accountId.String())
+		slog.Info("Unmuted user", "account_id", accountId.String())
 		return nil
 	})
 }
@@ -2376,7 +2425,7 @@ func (db *DB) DeleteFollowsByRemoteAccountId(remoteAccountId uuid.UUID) error {
 // MigrateKeysToPKCS8 converts all existing PKCS#1 keys to PKCS#8 format
 // This is a one-time migration that preserves the cryptographic key material
 func (db *DB) MigrateKeysToPKCS8() error {
-	log.Println("Starting PKCS#1 to PKCS#8 key migration...")
+	slog.Info("Starting PKCS#1 to PKCS#8 key migration")
 
 	// Get all accounts
 	rows, err := db.db.Query("SELECT id, username, web_private_key, web_public_key FROM accounts WHERE web_private_key IS NOT NULL")
@@ -2392,7 +2441,7 @@ func (db *DB) MigrateKeysToPKCS8() error {
 	for rows.Next() {
 		var idStr, username, privateKeyPEM, publicKeyPEM string
 		if err := rows.Scan(&idStr, &username, &privateKeyPEM, &publicKeyPEM); err != nil {
-			log.Printf("Failed to scan account row: %v", err)
+			slog.Warn("Failed to scan account row", "error", err)
 			errorCount++
 			continue
 		}
@@ -2400,7 +2449,7 @@ func (db *DB) MigrateKeysToPKCS8() error {
 		// Convert private key
 		newPrivateKey, err := util.ConvertPrivateKeyToPKCS8(privateKeyPEM)
 		if err != nil {
-			log.Printf("Failed to convert private key for user %s: %v", username, err)
+			slog.Warn("Failed to convert private key", "username", username, "error", err)
 			errorCount++
 			continue
 		}
@@ -2408,14 +2457,14 @@ func (db *DB) MigrateKeysToPKCS8() error {
 		// Convert public key
 		newPublicKey, err := util.ConvertPublicKeyToPKIX(publicKeyPEM)
 		if err != nil {
-			log.Printf("Failed to convert public key for user %s: %v", username, err)
+			slog.Warn("Failed to convert public key", "username", username, "error", err)
 			errorCount++
 			continue
 		}
 
 		// Check if conversion was needed (keys already in new format)
 		if newPrivateKey == privateKeyPEM && newPublicKey == publicKeyPEM {
-			log.Printf("User %s: Keys already in PKCS#8 format, skipping", username)
+			slog.Debug("Keys already in PKCS#8 format, skipping", "username", username)
 			skippedCount++
 			continue
 		}
@@ -2424,12 +2473,12 @@ func (db *DB) MigrateKeysToPKCS8() error {
 		_, err = db.db.Exec("UPDATE accounts SET web_private_key = ?, web_public_key = ? WHERE id = ?",
 			newPrivateKey, newPublicKey, idStr)
 		if err != nil {
-			log.Printf("Failed to update keys for user %s: %v", username, err)
+			slog.Error("Failed to update keys", "username", username, "error", err)
 			errorCount++
 			continue
 		}
 
-		log.Printf("User %s: Successfully migrated keys to PKCS#8 format", username)
+		slog.Debug("Migrated keys to PKCS#8 format", "username", username)
 		migratedCount++
 	}
 
@@ -2437,7 +2486,7 @@ func (db *DB) MigrateKeysToPKCS8() error {
 		return fmt.Errorf("error iterating account rows: %w", err)
 	}
 
-	log.Printf("Key migration complete: %d migrated, %d skipped, %d errors", migratedCount, skippedCount, errorCount)
+	slog.Info("Key migration complete", "migrated", migratedCount, "skipped", skippedCount, "errors", errorCount)
 
 	if errorCount > 0 {
 		return fmt.Errorf("migration completed with %d errors", errorCount)
@@ -2450,7 +2499,7 @@ func (db *DB) MigrateKeysToPKCS8() error {
 // This is a one-time migration to fix the issue where multiple Follow activities
 // from the same actor could create duplicate entries
 func (db *DB) MigrateDuplicateFollows() error {
-	log.Println("Starting duplicate follows cleanup migration...")
+	slog.Info("Starting duplicate follows cleanup migration")
 
 	// First, check if we already have the UNIQUE constraint
 	// If the constraint exists, we can skip this migration
@@ -2467,7 +2516,7 @@ func (db *DB) MigrateDuplicateFollows() error {
 		}
 		// Check if UNIQUE constraint already exists
 		if strings.Contains(sql, "UNIQUE") && strings.Contains(sql, "account_id") && strings.Contains(sql, "target_account_id") {
-			log.Println("UNIQUE constraint already exists on follows table, skipping migration")
+			slog.Debug("UNIQUE constraint already exists on follows table, skipping migration")
 			return nil
 		}
 	}
@@ -2494,7 +2543,7 @@ func (db *DB) MigrateDuplicateFollows() error {
 	for dupRows.Next() {
 		var dp duplicatePair
 		if err := dupRows.Scan(&dp.accountId, &dp.targetAccountId, &dp.count); err != nil {
-			log.Printf("Failed to scan duplicate row: %v", err)
+			slog.Warn("Failed to scan duplicate follow row", "error", err)
 			continue
 		}
 		duplicates = append(duplicates, dp)
@@ -2502,9 +2551,9 @@ func (db *DB) MigrateDuplicateFollows() error {
 	dupRows.Close()
 
 	if len(duplicates) == 0 {
-		log.Println("No duplicate follows found")
+		slog.Info("No duplicate follows found")
 	} else {
-		log.Printf("Found %d pairs with duplicate follows", len(duplicates))
+		slog.Info("Found pairs with duplicate follows", "count", len(duplicates))
 
 		// Remove duplicates, keeping only the oldest one (first created)
 		removedCount := 0
@@ -2522,20 +2571,20 @@ func (db *DB) MigrateDuplicateFollows() error {
 			`
 			result, err := db.db.Exec(deleteQuery, dp.accountId, dp.targetAccountId, dp.accountId, dp.targetAccountId)
 			if err != nil {
-				log.Printf("Failed to delete duplicates for %s -> %s: %v", dp.accountId, dp.targetAccountId, err)
+				slog.Error("Failed to delete duplicate follows", "account_id", dp.accountId, "target_account_id", dp.targetAccountId, "error", err)
 				continue
 			}
 
 			affected, _ := result.RowsAffected()
 			removedCount += int(affected)
-			log.Printf("Removed %d duplicate(s) for relationship %s -> %s", affected, dp.accountId, dp.targetAccountId)
+			slog.Debug("Removed duplicate follows", "account_id", dp.accountId, "target_account_id", dp.targetAccountId, "count", affected)
 		}
 
-		log.Printf("Duplicate cleanup complete: removed %d duplicate follows", removedCount)
+		slog.Info("Duplicate follows cleanup complete", "count", removedCount)
 	}
 
 	// Now add the UNIQUE constraint by recreating the table
-	log.Println("Adding UNIQUE constraint to follows table...")
+	slog.Info("Adding UNIQUE constraint to follows table")
 
 	// SQLite doesn't support ALTER TABLE to add constraints, so we need to recreate the table
 	// https://www.sqlite.org/lang_altertable.html
@@ -2597,7 +2646,7 @@ func (db *DB) MigrateDuplicateFollows() error {
 		return fmt.Errorf("failed to add UNIQUE constraint: %w", err)
 	}
 
-	log.Println("Successfully added UNIQUE constraint to follows table")
+	slog.Info("Added UNIQUE constraint to follows table")
 	return nil
 }
 
@@ -2605,7 +2654,7 @@ func (db *DB) MigrateDuplicateFollows() error {
 // This fixes the issue where local-only replies (with "local:" prefix URIs) weren't
 // being counted, causing threads not to open in the TUI
 func (db *DB) MigrateLocalReplyCounts() error {
-	log.Println("Starting local reply counts migration...")
+	slog.Info("Starting local reply counts migration")
 
 	// Find all notes that have replies with "local:" prefix in_reply_to_uri
 	// but have reply_count = 0
@@ -2628,18 +2677,18 @@ func (db *DB) MigrateLocalReplyCounts() error {
 	for rows.Next() {
 		var noteId string
 		if err := rows.Scan(&noteId); err != nil {
-			log.Printf("Failed to scan note id: %v", err)
+			slog.Warn("Failed to scan note id", "error", err)
 			continue
 		}
 		noteIds = append(noteIds, noteId)
 	}
 
 	if len(noteIds) == 0 {
-		log.Println("No notes with uncounted local replies found")
+		slog.Info("No notes with uncounted local replies found")
 		return nil
 	}
 
-	log.Printf("Found %d notes with uncounted local replies", len(noteIds))
+	slog.Info("Found notes with uncounted local replies", "count", len(noteIds))
 
 	// For each note, count all replies (including nested) and update reply_count
 	updatedCount := 0
@@ -2659,22 +2708,22 @@ func (db *DB) MigrateLocalReplyCounts() error {
 		var replyCount int
 		err := db.db.QueryRow(countQuery, noteId).Scan(&replyCount)
 		if err != nil {
-			log.Printf("Failed to count replies for note %s: %v", noteId, err)
+			slog.Warn("Failed to count replies", "note_id", noteId, "error", err)
 			continue
 		}
 
 		if replyCount > 0 {
 			_, err = db.db.Exec(`UPDATE notes SET reply_count = ? WHERE id = ?`, replyCount, noteId)
 			if err != nil {
-				log.Printf("Failed to update reply_count for note %s: %v", noteId, err)
+				slog.Error("Failed to update reply count", "note_id", noteId, "error", err)
 				continue
 			}
-			log.Printf("Updated note %s: reply_count = %d", noteId, replyCount)
+			slog.Debug("Updated note reply count", "note_id", noteId, "count", replyCount)
 			updatedCount++
 		}
 	}
 
-	log.Printf("Local reply counts migration complete: updated %d notes", updatedCount)
+	slog.Info("Local reply counts migration complete", "count", updatedCount)
 	return nil
 }
 
@@ -2682,7 +2731,7 @@ func (db *DB) MigrateLocalReplyCounts() error {
 // because the inbox handler stored them before checking if the user follows the actor.
 // This is a one-time cleanup migration for the bug fix in handleCreateActivityWithDeps.
 func (db *DB) MigrateOrphanActivities() error {
-	log.Println("Starting orphan activities cleanup migration...")
+	slog.Info("Starting orphan activities cleanup migration")
 
 	// Delete Create activities where:
 	// 1. activity_type = 'Create'
@@ -2731,9 +2780,9 @@ func (db *DB) MigrateOrphanActivities() error {
 
 	deleted, _ := result.RowsAffected()
 	if deleted > 0 {
-		log.Printf("Orphan activities migration: deleted %d orphan activities", deleted)
+		slog.Info("Deleted orphan activities", "count", deleted)
 	} else {
-		log.Println("Orphan activities migration: no orphan activities found")
+		slog.Info("No orphan activities found")
 	}
 
 	return nil
@@ -4277,7 +4326,7 @@ func (db *DB) ReadNotificationsByAccountId(accountId uuid.UUID, limit int) (erro
 		// Parse timestamp
 		createdAt, err := time.Parse(time.RFC3339, createdAtStr)
 		if err != nil {
-			log.Printf("Failed to parse notification created_at: %v", err)
+			slog.Warn("Failed to parse notification created_at, using current time", "error", err)
 			createdAt = time.Now()
 		}
 		n.CreatedAt = createdAt
@@ -4935,7 +4984,7 @@ func (db *DB) ReadAllBans() (error, *[]domain.Ban) {
 		var bannedAtStr string
 		err := rows.Scan(&ban.Id, &ban.Username, &ban.IPAddress, &ban.PublicKeyHash, &ban.Reason, &bannedAtStr)
 		if err != nil {
-			log.Printf("Error scanning ban: %v", err)
+			slog.Warn("Failed to scan ban", "error", err)
 			continue
 		}
 		ban.BannedAt, _ = parseTimestamp(bannedAtStr)
@@ -4956,7 +5005,7 @@ func (db *DB) IsIPBanned(ipAddress string) bool {
 	var count int
 	err := db.db.QueryRow(sqlCheckIPBanned, ipAddress).Scan(&count)
 	if err != nil {
-		log.Printf("Error checking IP ban: %v", err)
+		slog.Error("Failed to check IP ban", "error", err)
 		return false
 	}
 	return count > 0
@@ -4967,7 +5016,7 @@ func (db *DB) IsPublicKeyBanned(publicKeyHash string) bool {
 	var count int
 	err := db.db.QueryRow(sqlCheckKeyBanned, publicKeyHash).Scan(&count)
 	if err != nil {
-		log.Printf("Error checking public key ban: %v", err)
+		slog.Error("Failed to check public key ban", "error", err)
 		return false
 	}
 	return count > 0
@@ -5002,12 +5051,12 @@ func (db *DB) UpdateAccountLastIPByPkHash(pkHash string, ipAddress string) error
 func (db *DB) CleanupExpiredIPBans() (int64, error) {
 	result, err := db.db.Exec(sqlClearExpiredIPBans)
 	if err != nil {
-		log.Printf("Failed to cleanup expired IP bans: %v", err)
+		slog.Error("Failed to clean up expired IP bans", "error", err)
 		return 0, err
 	}
 	affected, _ := result.RowsAffected()
 	if affected > 0 {
-		log.Printf("Cleared %d expired IP addresses from ban records", affected)
+		slog.Info("Cleared expired IP addresses from ban records", "count", affected)
 	}
 	return affected, nil
 }
@@ -5200,7 +5249,7 @@ func (db *DB) SearchPosts(query string, maxResults int) (error, []domain.SearchR
 	for rows.Next() {
 		var sourceID, sourceType, author, snippet, createdAtStr, objectURI, objectURL string
 		if err := rows.Scan(&sourceID, &sourceType, &author, &snippet, &createdAtStr, &objectURI, &objectURL); err != nil {
-			log.Printf("Warning: Failed to scan search result: %v", err)
+			slog.Warn("Failed to scan search result", "error", err)
 			continue
 		}
 
@@ -5241,13 +5290,13 @@ func (db *DB) InsertNoteFTS(noteId uuid.UUID, author, message, createdAt, object
 		message, author,
 	)
 	if err != nil {
-		log.Printf("Warning: Failed to insert note %s into FTS: %v", noteId, err)
+		slog.Warn("Failed to insert note into FTS", "note_id", noteId, "error", err)
 		return
 	}
 	if ftsRowid, err := result.LastInsertId(); err == nil {
 		_, err = db.db.Exec(`INSERT OR REPLACE INTO posts_fts_lookup(source_id, fts_rowid, source_type, created_at) VALUES (?, ?, 'note', ?)`, noteId.String(), ftsRowid, createdAt)
 		if err != nil {
-			log.Printf("Warning: Failed to insert FTS lookup for note %s: %v", noteId, err)
+			slog.Warn("Failed to insert FTS lookup for note", "note_id", noteId, "error", err)
 		}
 	}
 }
@@ -5265,13 +5314,13 @@ func (db *DB) InsertActivityFTS(activityId uuid.UUID, actorURI, rawJSON, created
 		content, author,
 	)
 	if err != nil {
-		log.Printf("Warning: Failed to insert activity %s into FTS: %v", activityId, err)
+		slog.Warn("Failed to insert activity into FTS", "activity_id", activityId, "error", err)
 		return
 	}
 	if ftsRowid, err := result.LastInsertId(); err == nil {
 		_, err = db.db.Exec(`INSERT OR REPLACE INTO posts_fts_lookup(source_id, fts_rowid, source_type, created_at) VALUES (?, ?, 'activity', ?)`, activityId.String(), ftsRowid, createdAt)
 		if err != nil {
-			log.Printf("Warning: Failed to insert FTS lookup for activity %s: %v", activityId, err)
+			slog.Warn("Failed to insert FTS lookup for activity", "activity_id", activityId, "error", err)
 		}
 	}
 }
@@ -5290,7 +5339,7 @@ func (db *DB) DeleteFromFTS(sourceID string) {
 	// Delete from standalone FTS5 table by rowid
 	_, err = db.db.Exec(`DELETE FROM posts_fts WHERE rowid = ?`, ftsRowid)
 	if err != nil {
-		log.Printf("Warning: Failed to delete %s from FTS: %v", sourceID, err)
+		slog.Warn("Failed to delete from FTS", "source_id", sourceID, "error", err)
 	}
 
 	// Remove the lookup entry
@@ -5308,7 +5357,7 @@ func (db *DB) DeleteRelayActivitiesFTS() {
 	// Get all relay activity IDs
 	rows, err := db.db.Query(`SELECT id FROM activities WHERE from_relay = 1`)
 	if err != nil {
-		log.Printf("Warning: Failed to query relay activities for FTS cleanup: %v", err)
+		slog.Warn("Failed to query relay activities for FTS cleanup", "error", err)
 		return
 	}
 	defer rows.Close()
@@ -5323,6 +5372,6 @@ func (db *DB) DeleteRelayActivitiesFTS() {
 		deleted++
 	}
 	if deleted > 0 {
-		log.Printf("Deleted %d relay activities from FTS index", deleted)
+		slog.Info("Deleted relay activities from FTS index", "count", deleted)
 	}
 }

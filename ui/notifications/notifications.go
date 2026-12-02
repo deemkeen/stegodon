@@ -3,7 +3,7 @@ package notifications
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -101,7 +101,7 @@ func followLocalUserCmd(followerId, targetId uuid.UUID) tea.Cmd {
 					CreatedAt:        time.Now(),
 				}
 				if err := database.CreateNotification(notification); err != nil {
-					log.Printf("Failed to create follow notification: %v", err)
+					slog.Error("Failed to create follow notification", "error", err)
 				}
 			}
 		}
@@ -273,9 +273,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 								noteURI = "local:" + note.Id.String()
 							}
 							noteID = note.Id
-							log.Printf("[Notifications] Loaded local note %s by %s", noteID, noteAuthor)
+							slog.Debug("Loaded local note", "component", "notifications", "note_id", noteID, "username", noteAuthor)
 						} else {
-							log.Printf("[Notifications] Failed to load local note %s: %v", notif.NoteId, err)
+							slog.Warn("Failed to load local note", "component", "notifications", "note_id", notif.NoteId, "error", err)
 						}
 					} else if notif.NoteURI != "" {
 						// Remote note - try to find in activities table
@@ -299,42 +299,41 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 							if notif.ActorDomain != "" {
 								noteAuthor = fmt.Sprintf("%s@%s", notif.ActorUsername, notif.ActorDomain)
 							}
-							log.Printf("[Notifications] Loaded remote activity %s by %s", noteURI, noteAuthor)
+							slog.Debug("Loaded remote activity", "component", "notifications", "url", noteURI, "username", noteAuthor)
 						} else {
-							log.Printf("[Notifications] Failed to load remote activity %s: %v", notif.NoteURI, err)
+							slog.Warn("Failed to load remote activity", "component", "notifications", "url", notif.NoteURI, "error", err)
 						}
 					}
 
 					// Fallback to notification data if database lookup failed
 					if noteCreatedAt.IsZero() {
 						noteCreatedAt = notif.CreatedAt
-						log.Printf("[Notifications] Using fallback timestamp from notification")
+						slog.Debug("Using fallback timestamp from notification", "component", "notifications")
 					}
 					if noteContent == "" {
 						noteContent = notif.NotePreview
 						if noteContent == "" {
 							noteContent = "[No preview available]"
 						}
-						log.Printf("[Notifications] Using fallback content from notification preview")
+						slog.Debug("Using fallback content from notification preview", "component", "notifications")
 					}
 					if noteAuthor == "" {
 						noteAuthor = notif.ActorUsername
 						if notif.ActorDomain != "" {
 							noteAuthor = fmt.Sprintf("%s@%s", notif.ActorUsername, notif.ActorDomain)
 						}
-						log.Printf("[Notifications] Using fallback author from notification")
+						slog.Debug("Using fallback author from notification", "component", "notifications")
 					}
 					if noteURI == "" {
 						noteURI = notif.NoteURI
-						log.Printf("[Notifications] Using notification NoteURI: %s", noteURI)
+						slog.Debug("Using notification NoteURI", "component", "notifications", "url", noteURI)
 					}
 					if noteID == uuid.Nil {
 						noteID = notif.NoteId
-						log.Printf("[Notifications] Using notification NoteId: %s", noteID)
+						slog.Debug("Using notification NoteId", "component", "notifications", "note_id", noteID)
 					}
 
-					log.Printf("[Notifications] ViewThreadMsg: URI=%s, ID=%s, IsLocal=%v, Author=%s",
-						noteURI, noteID, isLocal, noteAuthor)
+					slog.Debug("Opening thread from notification", "component", "notifications", "url", noteURI, "note_id", noteID, "is_local", isLocal, "username", noteAuthor)
 
 					// Send ViewThreadMsg to navigate to the post
 					return m, func() tea.Msg {
@@ -467,14 +466,14 @@ func loadNotifications(accountId uuid.UUID) tea.Cmd {
 		database := db.GetDB()
 		err, notifications := database.ReadNotificationsByAccountId(accountId, notificationsLimit)
 		if err != nil {
-			log.Printf("Failed to load notifications: %v", err)
+			slog.Error("Failed to load notifications", "error", err)
 			return notificationsLoadedMsg{notifications: []domain.Notification{}, unreadCount: 0}
 		}
 
 		// Get unread count
 		unreadCount, err := database.ReadUnreadNotificationCount(accountId)
 		if err != nil {
-			log.Printf("Failed to get unread count: %v", err)
+			slog.Error("Failed to get unread count", "error", err)
 			unreadCount = 0
 		}
 
@@ -490,7 +489,7 @@ func deleteNotification(notificationId uuid.UUID, accountId uuid.UUID) tea.Cmd {
 	return func() tea.Msg {
 		database := db.GetDB()
 		if err := database.DeleteNotification(notificationId); err != nil {
-			log.Printf("Failed to delete notification: %v", err)
+			slog.Error("Failed to delete notification", "error", err)
 		}
 		// Reload notifications to update the view
 		return loadNotifications(accountId)()
@@ -502,7 +501,7 @@ func deleteAllNotifications(accountId uuid.UUID) tea.Cmd {
 	return func() tea.Msg {
 		database := db.GetDB()
 		if err := database.DeleteAllNotifications(accountId); err != nil {
-			log.Printf("Failed to delete all notifications: %v", err)
+			slog.Error("Failed to delete all notifications", "error", err)
 		}
 		// Reload notifications to update the view
 		return loadNotifications(accountId)()

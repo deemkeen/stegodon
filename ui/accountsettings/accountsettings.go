@@ -18,7 +18,7 @@ import (
 	"github.com/deemkeen/stegodon/ui/common"
 	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"
-	"log"
+	"log/slog"
 )
 
 var (
@@ -681,7 +681,7 @@ func deleteAccountCmd(accountId uuid.UUID, conf *util.AppConfig) tea.Cmd {
 		// and the avatar file is referenced by its avatar URL.
 		accErr, account := database.ReadAccById(accountId)
 		if accErr != nil || account == nil {
-			log.Printf("Failed to load account %s for deletion: %v", accountId, accErr)
+			slog.Error("Failed to load account for deletion", "account_id", accountId, "error", accErr)
 		}
 
 		if account != nil && conf != nil && conf.Conf.WithAp {
@@ -691,17 +691,17 @@ func deleteAccountCmd(accountId uuid.UUID, conf *util.AppConfig) tea.Cmd {
 			// Queued deliveries can no longer be signed once the account is gone
 			actorURI := fmt.Sprintf("https://%s/users/%s", conf.Conf.SslDomain, account.Username)
 			if n, err := database.DeleteDeliveriesByActor(actorURI); err != nil {
-				log.Printf("Failed to remove queued deliveries for %s: %v", actorURI, err)
+				slog.Error("Failed to remove queued deliveries", "actor", actorURI, "error", err)
 			} else if n > 0 {
-				log.Printf("Removed %d queued deliveries for %s", n, actorURI)
+				slog.Info("Removed queued deliveries", "count", n, "actor", actorURI)
 			}
 		}
 
 		err := database.DeleteAccount(accountId)
 		if err != nil {
-			log.Printf("Failed to delete account %s: %v", accountId, err)
+			slog.Error("Failed to delete account", "account_id", accountId, "error", err)
 		} else {
-			log.Printf("Successfully deleted account %s", accountId)
+			slog.Info("Successfully deleted account", "account_id", accountId)
 			if account != nil {
 				removeAvatarFile(account.AvatarURL)
 			}
@@ -721,7 +721,7 @@ func removeAvatarFile(avatarURL string) {
 	}
 	path := util.ResolveFilePathWithSubdir("avatars", filename)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		log.Printf("Failed to remove avatar file %s: %v", path, err)
+		slog.Error("Failed to remove avatar file", "path", path, "error", err)
 	}
 }
 

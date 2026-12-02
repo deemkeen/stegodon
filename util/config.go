@@ -4,7 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"gopkg.in/yaml.v3"
-	"log"
+	"log/slog"
 	"os"
 	"strconv"
 )
@@ -32,6 +32,15 @@ type AppConfig struct {
 		SshOnly         bool   `yaml:"sshOnly"`
 		ShowTos         bool   `yaml:"showTos"`
 		IdleTimeout     int    `yaml:"idleTimeout"`
+		// TrustedProxies lists reverse proxy IPs/CIDRs (comma-separated) whose
+		// X-Forwarded-For / X-Real-IP headers are trusted for the client IP.
+		// Empty means: trust no proxy and use the TCP peer address.
+		TrustedProxies string `yaml:"trustedProxies"`
+		// AllowPrivateNetworks disables the SSRF guard for outbound requests
+		// (development only, e.g. instances on the same LAN).
+		AllowPrivateNetworks bool   `yaml:"allowPrivateNetworks"`
+		LogFormat            string `yaml:"logFormat"` // text (default) or json
+		LogLevel             string `yaml:"logLevel"`  // debug, info (default), warn, error
 	}
 }
 
@@ -49,18 +58,18 @@ func ReadConf() (*AppConfig, error) {
 	buf, err = os.ReadFile(configPath)
 	if err != nil {
 		// If file doesn't exist, use embedded config and create user config file
-		log.Printf("Config file not found at %s, using embedded defaults", configPath)
+		slog.Info("Config file not found, using embedded defaults", "path", configPath)
 		buf = embeddedConfig
 
 		// Try to write default config to user config directory
 		configDir, dirErr := GetConfigDir()
 		if dirErr == nil {
 			userConfigPath := configDir + "/" + ConfigFileName
-			writeErr := os.WriteFile(userConfigPath, embeddedConfig, 0644)
+			writeErr := os.WriteFile(userConfigPath, embeddedConfig, 0600)
 			if writeErr != nil {
-				log.Printf("Warning: could not write default config to %s: %v", userConfigPath, writeErr)
+				slog.Warn("Could not write default config", "path", userConfigPath, "error", writeErr)
 			} else {
-				log.Printf("Created default config file at %s", userConfigPath)
+				slog.Info("Created default config file", "path", userConfigPath)
 			}
 		}
 	}
@@ -85,6 +94,10 @@ func ReadConf() (*AppConfig, error) {
 	envSshOnly := os.Getenv("STEGODON_SSH_ONLY")
 	envShowTos := os.Getenv("STEGODON_SHOW_TOS")
 	envIdleTimeout := os.Getenv("STEGODON_IDLE_TIMEOUT")
+	envTrustedProxies, hasTrustedProxies := os.LookupEnv("STEGODON_TRUSTED_PROXIES")
+	envAllowPrivate := os.Getenv("STEGODON_ALLOW_PRIVATE_NETWORKS")
+	envLogFormat := os.Getenv("STEGODON_LOG_FORMAT")
+	envLogLevel := os.Getenv("STEGODON_LOG_LEVEL")
 
 	if envHost != "" {
 		c.Conf.Host = envHost
@@ -93,7 +106,7 @@ func ReadConf() (*AppConfig, error) {
 	if envSshPort != "" {
 		v, err := strconv.Atoi(envSshPort)
 		if err != nil {
-			log.Printf("Error parsing STEGODON_SSHPORT: %v", err)
+			slog.Warn("Error parsing STEGODON_SSHPORT", "error", err)
 		}
 		c.Conf.SshPort = v
 	}
@@ -101,7 +114,7 @@ func ReadConf() (*AppConfig, error) {
 	if envHttpPort != "" {
 		v, err := strconv.Atoi(envHttpPort)
 		if err != nil {
-			log.Printf("Error parsing STEGODON_HTTPPORT: %v", err)
+			slog.Warn("Error parsing STEGODON_HTTPPORT", "error", err)
 		}
 		c.Conf.HttpPort = v
 	}
@@ -149,9 +162,9 @@ func ReadConf() (*AppConfig, error) {
 	if envIdleTimeout != "" {
 		v, err := strconv.Atoi(envIdleTimeout)
 		if err != nil {
-			log.Printf("Error parsing STEGODON_IDLE_TIMEOUT: %v", err)
+			slog.Warn("Error parsing STEGODON_IDLE_TIMEOUT", "error", err)
 		} else if v < 1 {
-			log.Printf("STEGODON_IDLE_TIMEOUT value %d is less than minimum of 1, setting to default 30", v)
+			slog.Warn("STEGODON_IDLE_TIMEOUT is less than minimum of 1, setting to default 30", "value", v)
 			c.Conf.IdleTimeout = 30
 		} else {
 			c.Conf.IdleTimeout = v
@@ -161,20 +174,36 @@ func ReadConf() (*AppConfig, error) {
 	if envMaxChars != "" {
 		v, err := strconv.Atoi(envMaxChars)
 		if err != nil {
-			log.Printf("Error parsing STEGODON_MAX_CHARS: %v", err)
+			slog.Warn("Error parsing STEGODON_MAX_CHARS", "error", err)
 		} else {
 			// Apply maximum limit of 300 characters
 			if v > 300 {
-				log.Printf("STEGODON_MAX_CHARS value %d exceeds maximum of 300, capping at 300", v)
+				slog.Warn("STEGODON_MAX_CHARS exceeds maximum of 300, capping at 300", "value", v)
 				c.Conf.MaxChars = 300
 				// Catch less then 1 character in config.
 			} else if v < 1 {
-				log.Printf("STEGODON_MAX_CHARS value %d is less than minimum of 1, setting to default 150", v)
+				slog.Warn("STEGODON_MAX_CHARS is less than minimum of 1, setting to default 150", "value", v)
 				c.Conf.MaxChars = 150
 			} else {
 				c.Conf.MaxChars = v
 			}
 		}
+	}
+
+	if hasTrustedProxies {
+		c.Conf.TrustedProxies = envTrustedProxies
+	}
+
+	if envAllowPrivate == "true" {
+		c.Conf.AllowPrivateNetworks = true
+	}
+
+	if envLogFormat != "" {
+		c.Conf.LogFormat = envLogFormat
+	}
+
+	if envLogLevel != "" {
+		c.Conf.LogLevel = envLogLevel
 	}
 
 	// Set default idle timeout if not set in config or environment
@@ -187,10 +216,10 @@ func ReadConf() (*AppConfig, error) {
 		c.Conf.MaxChars = 150
 	} else if c.Conf.MaxChars > 300 {
 		// Apply maximum limit of 300 characters for config file values too
-		log.Printf("maxChars value %d in config exceeds maximum of 300, capping at 300", c.Conf.MaxChars)
+		slog.Warn("maxChars in config exceeds maximum of 300, capping at 300", "value", c.Conf.MaxChars)
 		c.Conf.MaxChars = 300
 	} else if c.Conf.MaxChars < 1 {
-		log.Printf("maxChars value %d in config is less than minimum of 1, setting to default 150", c.Conf.MaxChars)
+		slog.Warn("maxChars in config is less than minimum of 1, setting to default 150", "value", c.Conf.MaxChars)
 		c.Conf.MaxChars = 150
 	}
 

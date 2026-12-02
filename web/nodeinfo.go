@@ -3,7 +3,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 
 	"github.com/deemkeen/stegodon/db"
 	"github.com/deemkeen/stegodon/util"
@@ -64,25 +64,25 @@ func GetNodeInfo20(conf *util.AppConfig) string {
 	// Get statistics from database
 	totalUsers, err := database.CountAccounts()
 	if err != nil {
-		log.Printf("Failed to count accounts: %v", err)
+		slog.Error("Failed to count accounts", "error", err)
 		totalUsers = 0
 	}
 
 	localPosts, err := database.CountLocalPosts()
 	if err != nil {
-		log.Printf("Failed to count local posts: %v", err)
+		slog.Error("Failed to count local posts", "error", err)
 		localPosts = 0
 	}
 
 	activeMonth, err := database.CountActiveUsersMonth()
 	if err != nil {
-		log.Printf("Failed to count active users (month): %v", err)
+		slog.Error("Failed to count active users (month)", "error", err)
 		activeMonth = 0
 	}
 
 	activeHalfyear, err := database.CountActiveUsersHalfYear()
 	if err != nil {
-		log.Printf("Failed to count active users (half year): %v", err)
+		slog.Error("Failed to count active users (half year)", "error", err)
 		activeHalfyear = 0
 	}
 
@@ -146,25 +146,25 @@ func GetNodeInfo21(conf *util.AppConfig) string {
 	// Get statistics from database
 	totalUsers, err := database.CountAccounts()
 	if err != nil {
-		log.Printf("Failed to count accounts: %v", err)
+		slog.Error("Failed to count accounts", "error", err)
 		totalUsers = 0
 	}
 
 	localPosts, err := database.CountLocalPosts()
 	if err != nil {
-		log.Printf("Failed to count local posts: %v", err)
+		slog.Error("Failed to count local posts", "error", err)
 		localPosts = 0
 	}
 
 	activeMonth, err := database.CountActiveUsersMonth()
 	if err != nil {
-		log.Printf("Failed to count active users (month): %v", err)
+		slog.Error("Failed to count active users (month)", "error", err)
 		activeMonth = 0
 	}
 
 	activeHalfyear, err := database.CountActiveUsersHalfYear()
 	if err != nil {
-		log.Printf("Failed to count active users (half year): %v", err)
+		slog.Error("Failed to count active users (half year)", "error", err)
 		activeHalfyear = 0
 	}
 
@@ -237,7 +237,7 @@ func GetWellKnownNodeInfo(conf *util.AppConfig) string {
 
 	jsonBytes, err := json.Marshal(wellKnown)
 	if err != nil {
-		log.Printf("Failed to marshal well-known nodeinfo: %v", err)
+		slog.Error("Failed to marshal well-known nodeinfo", "error", err)
 		return "{}"
 	}
 

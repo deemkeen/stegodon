@@ -7,7 +7,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,8 +33,8 @@ func getAvatarsDir() (string, error) {
 	}
 	avatarsDir := filepath.Join(configDir, avatarsDirName)
 
-	// Create directory if it doesn't exist
-	if err := os.MkdirAll(avatarsDir, 0755); err != nil {
+	// Create directory if it doesn't exist (only the stegodon process reads it)
+	if err := util.EnsurePrivateDir(avatarsDir); err != nil {
 		return "", err
 	}
 
@@ -48,7 +48,7 @@ func HandleUploadForm(c *gin.Context, conf *util.AppConfig) {
 	database := db.GetDB()
 	accountId, tokenType, err := database.ValidateUploadToken(token)
 	if err != nil {
-		log.Printf("Invalid upload token: %v", err)
+		slog.Warn("Invalid upload token", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Error": "Invalid or expired upload link. Please generate a new one from the TUI.",
 		})
@@ -58,7 +58,7 @@ func HandleUploadForm(c *gin.Context, conf *util.AppConfig) {
 	// Get account info for display
 	err, account := database.ReadAccById(accountId)
 	if err != nil || account == nil {
-		log.Printf("Account not found for upload token: %v", err)
+		slog.Warn("Account not found for upload token", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Error": "Account not found.",
 		})
@@ -79,7 +79,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	database := db.GetDB()
 	accountId, tokenType, err := database.ValidateUploadToken(token)
 	if err != nil {
-		log.Printf("Invalid upload token on submit: %v", err)
+		slog.Warn("Invalid upload token on submit", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Error": "Invalid or expired upload link. Please generate a new one from the TUI.",
 		})
@@ -89,7 +89,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	// Get account info
 	err, account := database.ReadAccById(accountId)
 	if err != nil || account == nil {
-		log.Printf("Account not found for upload: %v", err)
+		slog.Warn("Account not found for upload", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Error": "Account not found.",
 		})
@@ -102,7 +102,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	// Get the uploaded file
 	file, header, err := c.Request.FormFile("avatar")
 	if err != nil {
-		log.Printf("Failed to get uploaded file: %v", err)
+		slog.Warn("Failed to get uploaded file", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -128,7 +128,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	buffer := make([]byte, 512)
 	_, err = file.Read(buffer)
 	if err != nil && err != io.EOF {
-		log.Printf("Failed to read file for type detection: %v", err)
+		slog.Warn("Failed to read file for type detection", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -155,7 +155,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	// Decode the image
 	img, format, err := image.Decode(file)
 	if err != nil {
-		log.Printf("Failed to decode image: %v", err)
+		slog.Warn("Failed to decode image", "error", err)
 		c.HTML(400, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -165,7 +165,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 		return
 	}
 
-	log.Printf("Uploaded image format: %s, size: %dx%d", format, img.Bounds().Dx(), img.Bounds().Dy())
+	slog.Debug("Uploaded image decoded", "format", format, "width", img.Bounds().Dx(), "height", img.Bounds().Dy())
 
 	// Resize image if needed
 	resized := resizeImage(img, maxAvatarSize)
@@ -173,7 +173,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	// Get avatars directory
 	avatarsDir, err := getAvatarsDir()
 	if err != nil {
-		log.Printf("Failed to get avatars directory: %v", err)
+		slog.Error("Failed to get avatars directory", "error", err)
 		c.HTML(500, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -189,7 +189,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 
 	outFile, err := os.Create(filepath)
 	if err != nil {
-		log.Printf("Failed to create avatar file: %v", err)
+		slog.Error("Failed to create avatar file", "error", err)
 		c.HTML(500, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -201,7 +201,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	defer outFile.Close()
 
 	if err := png.Encode(outFile, resized); err != nil {
-		log.Printf("Failed to encode avatar as PNG: %v", err)
+		slog.Error("Failed to encode avatar as PNG", "error", err)
 		c.HTML(500, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -214,7 +214,7 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 	// Update account's avatar URL
 	avatarURL := fmt.Sprintf("/avatars/%s", filename)
 	if err := database.UpdateAccountAvatar(accountId, avatarURL); err != nil {
-		log.Printf("Failed to update avatar URL in database: %v", err)
+		slog.Error("Failed to update avatar URL in database", "error", err)
 		c.HTML(500, "upload.html", gin.H{
 			"Username":  account.Username,
 			"TokenType": tokenType,
@@ -226,10 +226,10 @@ func HandleUploadSubmit(c *gin.Context, conf *util.AppConfig) {
 
 	// Delete the used token
 	if err := database.DeleteUploadToken(token); err != nil {
-		log.Printf("Warning: Failed to delete used upload token: %v", err)
+		slog.Warn("Failed to delete used upload token", "error", err)
 	}
 
-	log.Printf("Avatar uploaded successfully for user %s", account.Username)
+	slog.Info("Avatar uploaded successfully", "username", account.Username)
 
 	c.HTML(200, "upload.html", gin.H{
 		"Username": account.Username,

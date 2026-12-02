@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"html/template"
 	"io"
-	"log"
+	"log/slog"
+	"net/http"
 	"strings"
 
 	"github.com/deemkeen/stegodon/activitypub"
@@ -74,15 +75,57 @@ func extractDomainFromURI(uri string) string {
 	return rest[:end]
 }
 
+// notFoundOrGone returns 410 Gone for usernames of deleted accounts, so remote
+// servers treat the actor as deleted, and 404 otherwise.
+func notFoundOrGone(username string) int {
+	if reserved, err := db.GetDB().IsUsernameReserved(username); err == nil && reserved {
+		return http.StatusGone
+	}
+	return http.StatusNotFound
+}
+
+// defaultTrustedProxies covers a reverse proxy on the same host or in the same
+// private network (e.g. a Docker network). Clients connecting from public
+// addresses can never set their own IP via headers.
+var defaultTrustedProxies = []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
+
+// ParseTrustedProxies turns the trustedProxies setting into a list for gin:
+// empty means the private-network defaults, "none" disables proxy headers,
+// otherwise a comma-separated list of IPs/CIDRs.
+func ParseTrustedProxies(setting string) []string {
+	setting = strings.TrimSpace(setting)
+	switch strings.ToLower(setting) {
+	case "":
+		return defaultTrustedProxies
+	case "none":
+		return nil
+	}
+	var proxies []string
+	for _, p := range strings.Split(setting, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			proxies = append(proxies, p)
+		}
+	}
+	return proxies
+}
+
 func Router(conf *util.AppConfig) (*gin.Engine, error) {
-	log.Printf("Initializing HTTP router on port %d", conf.Conf.HttpPort)
+	slog.Info("Initializing HTTP router", "port", conf.Conf.HttpPort)
 
 	// Set Gin to use the same log writer as the rest of the application
 	gin.DefaultWriter = util.GetLogWriter()
 	gin.DefaultErrorWriter = util.GetLogWriter()
 
 	g := gin.New()
-	g.Use(gin.Logger(), gin.Recovery())
+	// Only trust X-Forwarded-For / X-Real-IP from known reverse proxies. Gin trusts
+	// every peer by default, which lets any client pick its own IP and bypass the
+	// per-IP rate limits.
+	proxies := ParseTrustedProxies(conf.Conf.TrustedProxies)
+	if err := g.SetTrustedProxies(proxies); err != nil {
+		return nil, fmt.Errorf("invalid trustedProxies setting %q: %w", conf.Conf.TrustedProxies, err)
+	}
+	slog.Info("Trusted reverse proxies configured", "proxies", proxies)
+	g.Use(accessLog(), gin.Recovery())
 	g.Use(gzip.Gzip(gzip.DefaultCompression))
 
 	// Load HTML templates from embedded filesystem (must be before routes)
@@ -193,7 +236,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			}
 
 			if err != nil {
-				log.Printf("Failed to read engagement info for %s: %v", objectURI, err)
+				slog.Error("Failed to read engagement info", "url", objectURI, "error", err)
 			}
 
 			if users == nil {
@@ -246,9 +289,9 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			ServeAvatar(c, conf)
 		})
 
-		log.Println("Web UI routes enabled")
+		slog.Info("Web UI routes enabled")
 	} else {
-		log.Println("SSH-only mode: Web UI routes disabled")
+		slog.Info("SSH-only mode: Web UI routes disabled")
 	}
 
 	// RSS Feed
@@ -323,18 +366,18 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			c.Header("Content-Type", "application/activity+json; charset=utf-8")
 			err, actor := GetActor(actorName, conf)
 			if err != nil {
-				c.Render(404, render.String{Format: actor})
+				c.Render(notFoundOrGone(actorName), render.String{Format: actor})
 			} else {
 				c.Render(200, render.String{Format: actor})
 			}
 		})
 
 		g.POST("/inbox", RateLimitMiddleware(apLimiter), maxBodySize, func(c *gin.Context) {
-			log.Println("POST /inbox (shared inbox)")
+			slog.Debug("Received activity", "component", "shared_inbox")
 			// Shared inbox - extract target username from activity object
 			body, err := c.GetRawData()
 			if err != nil {
-				log.Printf("Shared inbox: Failed to read body: %v", err)
+				slog.Warn("Failed to read body", "component", "shared_inbox", "error", err)
 				c.Status(400)
 				return
 			}
@@ -342,7 +385,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			// Parse to get target actor
 			var activity map[string]any
 			if err := json.Unmarshal(body, &activity); err != nil {
-				log.Printf("Shared inbox: Failed to parse activity: %v", err)
+				slog.Warn("Failed to parse activity", "component", "shared_inbox", "error", err)
 				c.Status(400)
 				return
 			}
@@ -421,13 +464,13 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 							err, localAccount := database.ReadAccById(firstFollower.AccountId)
 							if err == nil && localAccount != nil {
 								targetUsername = localAccount.Username
-								log.Printf("Shared inbox: Routing to follower %s of %s", targetUsername, actorURI)
+								slog.Debug("Routing to follower", "component", "shared_inbox", "username", targetUsername, "actor", actorURI)
 							}
 						} else {
-							log.Printf("Shared inbox: No local followers found for %s", actorURI)
+							slog.Debug("No local followers found", "component", "shared_inbox", "actor", actorURI)
 						}
 					} else {
-						log.Printf("Shared inbox: Remote actor %s not found in cache", actorURI)
+						slog.Debug("Remote actor not found in cache", "component", "shared_inbox", "actor", actorURI)
 					}
 				}
 			}
@@ -446,19 +489,19 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 						err, accounts := database.ReadAllAccounts()
 						if err == nil && accounts != nil && len(*accounts) > 0 {
 							targetUsername = (*accounts)[0].Username
-							log.Printf("Shared inbox: Routing relay content from %s to %s", actorURI, targetUsername)
+							slog.Debug("Routing relay content", "component", "shared_inbox", "actor", actorURI, "username", targetUsername)
 						}
 					}
 				}
 			}
 
 			if targetUsername == "" {
-				log.Printf("Shared inbox: Could not determine target username from activity type %v", activity["type"])
+				slog.Warn("Could not determine target username", "component", "shared_inbox", "activity_type", activity["type"])
 				c.Status(202) // Accept anyway to be nice
 				return
 			}
 
-			log.Printf("Shared inbox: Routing to user %s", targetUsername)
+			slog.Debug("Routing to user", "component", "shared_inbox", "username", targetUsername)
 			// Create a new request with the body
 			req := c.Request.Clone(c.Request.Context())
 			req.Body = io.NopCloser(bytes.NewReader(body))
@@ -467,7 +510,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 
 		g.POST("/users/:actor/inbox", RateLimitMiddleware(apLimiter), maxBodySize, func(c *gin.Context) {
 			actor := c.Param("actor")
-			log.Printf("POST /users/%s/inbox", actor)
+			slog.Debug("Received activity", "component", "inbox", "username", actor)
 			activitypub.HandleInbox(c.Writer, c.Request, actor, conf)
 		})
 
@@ -476,7 +519,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			pageStr := c.Query("page")
 			page := ParsePageParam(pageStr)
 
-			log.Printf("GET /users/%s/outbox (page=%d)", actor, page)
+			slog.Debug("Outbox requested", "username", actor, "page", page)
 
 			err, outbox := GetOutbox(actor, page, conf)
 			if err != nil {
@@ -492,14 +535,14 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 		g.GET("/users/:actor/followers", func(c *gin.Context) {
 			actor := c.Param("actor")
 			page := c.Query("page")
-			log.Printf("Get followers for %s (page=%s)", actor, page)
+			slog.Debug("Followers requested", "username", actor, "page", page)
 			c.Header("Content-Type", "application/activity+json; charset=utf-8")
 
 			// Get the account
 			database := db.GetDB()
 			err, account := database.ReadAccByUsername(actor)
 			if err != nil {
-				log.Printf("Failed to get account %s: %v", actor, err)
+				slog.Warn("Failed to get account", "username", actor, "error", err)
 				c.Render(404, render.String{Format: "{}"})
 				return
 			}
@@ -507,7 +550,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			// Get followers
 			err, followers := database.ReadFollowersByAccountId(account.Id)
 			if err != nil {
-				log.Printf("Failed to get followers: %v", err)
+				slog.Error("Failed to get followers", "error", err)
 				c.Render(200, render.String{Format: GetFollowersCollection(actor, conf, []string{})})
 				return
 			}
@@ -520,22 +563,22 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 					err, remoteActor := database.ReadRemoteAccountById(follower.AccountId)
 					if err == nil && remoteActor != nil {
 						followerURIs = append(followerURIs, remoteActor.ActorURI)
-						log.Printf("Added remote follower: %s", remoteActor.ActorURI)
+						slog.Debug("Added remote follower", "actor", remoteActor.ActorURI)
 					} else {
 						// Check if it's a local account
 						err, localAcc := database.ReadAccById(follower.AccountId)
 						if err == nil && localAcc != nil {
 							localURI := fmt.Sprintf("https://%s/users/%s", conf.Conf.SslDomain, localAcc.Username)
 							followerURIs = append(followerURIs, localURI)
-							log.Printf("Added local follower: %s", localURI)
+							slog.Debug("Added local follower", "actor", localURI)
 						} else {
-							log.Printf("Could not find account for follower AccountId=%s", follower.AccountId)
+							slog.Warn("Could not find account for follower", "account_id", follower.AccountId)
 						}
 					}
 				}
 			}
 
-			log.Printf("Returning %d followers for %s", len(followerURIs), actor)
+			slog.Debug("Returning followers", "count", len(followerURIs), "username", actor)
 
 			// If page parameter is present, return a page
 			if page != "" {
@@ -549,14 +592,14 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 		g.GET("/users/:actor/following", func(c *gin.Context) {
 			actor := c.Param("actor")
 			page := c.Query("page")
-			log.Printf("Get following for %s (page=%s)", actor, page)
+			slog.Debug("Following requested", "username", actor, "page", page)
 			c.Header("Content-Type", "application/activity+json; charset=utf-8")
 
 			// Get the account
 			database := db.GetDB()
 			err, account := database.ReadAccByUsername(actor)
 			if err != nil {
-				log.Printf("Failed to get account %s: %v", actor, err)
+				slog.Warn("Failed to get account", "username", actor, "error", err)
 				c.Render(404, render.String{Format: "{}"})
 				return
 			}
@@ -564,7 +607,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 			// Get following
 			err, following := database.ReadFollowingByAccountId(account.Id)
 			if err != nil {
-				log.Printf("Failed to get following: %v", err)
+				slog.Error("Failed to get following", "error", err)
 				c.Render(200, render.String{Format: GetFollowingCollection(actor, conf, []string{})})
 				return
 			}
@@ -577,22 +620,22 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 					err, remoteActor := database.ReadRemoteAccountById(follow.TargetAccountId)
 					if err == nil && remoteActor != nil {
 						followingURIs = append(followingURIs, remoteActor.ActorURI)
-						log.Printf("Added remote following: %s", remoteActor.ActorURI)
+						slog.Debug("Added remote following", "actor", remoteActor.ActorURI)
 					} else {
 						// Check if it's a local account
 						err, localAcc := database.ReadAccById(follow.TargetAccountId)
 						if err == nil && localAcc != nil {
 							localURI := fmt.Sprintf("https://%s/users/%s", conf.Conf.SslDomain, localAcc.Username)
 							followingURIs = append(followingURIs, localURI)
-							log.Printf("Added local following: %s", localURI)
+							slog.Debug("Added local following", "actor", localURI)
 						} else {
-							log.Printf("Could not find account for following TargetAccountId=%s", follow.TargetAccountId)
+							slog.Warn("Could not find account for following", "account_id", follow.TargetAccountId)
 						}
 					}
 				}
 			}
 
-			log.Printf("Returning %d following for %s", len(followingURIs), actor)
+			slog.Debug("Returning following", "count", len(followingURIs), "username", actor)
 
 			// If page parameter is present, return a page
 			if page != "" {
@@ -614,7 +657,7 @@ func Router(conf *util.AppConfig) (*gin.Engine, error) {
 				resource = strings.TrimSuffix(resource, fmt.Sprintf("@%s", conf.Conf.SslDomain))
 				err, resp := GetWebfinger(resource, conf)
 				if err != nil {
-					c.Render(404, render.String{Format: GetWebFingerNotFound()})
+					c.Render(notFoundOrGone(resource), render.String{Format: GetWebFingerNotFound()})
 				} else {
 					c.Render(200, render.String{Format: resp})
 				}

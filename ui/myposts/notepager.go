@@ -2,7 +2,7 @@ package myposts
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -301,7 +301,7 @@ func loadNotes(userId uuid.UUID) tea.Cmd {
 		database := db.GetDB()
 		err, notes := database.ReadNotesByUserId(userId)
 		if err != nil {
-			log.Printf("Failed to load notes: %v", err)
+			slog.Error("Failed to load notes", "error", err)
 			return notesLoadedMsg{notes: []domain.Note{}}
 		}
 
@@ -328,7 +328,7 @@ func deleteNoteCmd(noteId uuid.UUID) tea.Cmd {
 		// Delete the note from database
 		err = database.DeleteNoteById(noteId)
 		if err != nil {
-			log.Printf("Failed to delete note: %v", err)
+			slog.Error("Failed to delete note", "error", err)
 			return common.DeleteNoteMsg{NoteId: noteId}
 		}
 
@@ -338,14 +338,14 @@ func deleteNoteCmd(noteId uuid.UUID) tea.Cmd {
 				// Get the account
 				err, account := database.ReadAccByUsername(accountUsername)
 				if err != nil {
-					log.Printf("Failed to get account for delete federation: %v", err)
+					slog.Error("Failed to get account for delete federation", "error", err)
 					return
 				}
 
 				// Get config
 				conf, err := util.ReadConf()
 				if err != nil {
-					log.Printf("Failed to read config for delete federation: %v", err)
+					slog.Error("Failed to read config for delete federation", "error", err)
 					return
 				}
 
@@ -356,9 +356,9 @@ func deleteNoteCmd(noteId uuid.UUID) tea.Cmd {
 
 				// Send Delete activity to all followers
 				if err := activitypub.SendDelete(noteId, account, conf); err != nil {
-					log.Printf("Failed to federate note deletion: %v", err)
+					slog.Error("Failed to federate note deletion", "error", err)
 				} else {
-					log.Printf("Note deletion federated successfully for %s", account.Username)
+					slog.Info("Note deletion federated successfully", "username", account.Username)
 				}
 			}()
 		}

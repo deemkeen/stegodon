@@ -2,7 +2,7 @@ package globalposts
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -556,7 +556,7 @@ func loadGlobalPosts() tea.Cmd {
 		database := db.GetDB()
 		err, posts := database.ReadGlobalTimelinePosts(common.HomeTimelinePostLimit, 0)
 		if err != nil {
-			log.Printf("Failed to load global timeline: %v", err)
+			slog.Error("Failed to load global timeline", "error", err)
 			return postsLoadedMsg{posts: []domain.GlobalTimelinePost{}}
 		}
 		if posts == nil {

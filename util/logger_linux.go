@@ -1,30 +1,25 @@
 //go:build linux
-// +build linux
 
 package util
 
 import (
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/coreos/go-systemd/v22/journal"
 )
 
-// journaldWriter implements io.Writer for journald logging
+// journaldWriter sends each log line to journald with a priority derived from
+// the slog level in the line.
 type journaldWriter struct{}
 
 func (w *journaldWriter) Write(p []byte) (n int, err error) {
-	// Send to journald with INFO priority
 	// Remove trailing newline if present (journald adds its own)
-	msg := string(p)
-	if len(msg) > 0 && msg[len(msg)-1] == '\n' {
-		msg = msg[:len(msg)-1]
-	}
+	msg := strings.TrimSuffix(string(p), "\n")
 
-	// Send to journald with proper syslog identifier
-	err = journal.Send(msg, journal.PriInfo, map[string]string{
+	err = journal.Send(msg, journalPriority(msg), map[string]string{
 		"SYSLOG_IDENTIFIER": "stegodon",
 	})
 	if err != nil {
@@ -34,28 +29,32 @@ func (w *journaldWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-var logWriter io.Writer = os.Stderr
-
-// GetLogWriter returns the current log writer (for use by other packages)
-func GetLogWriter() io.Writer {
-	return logWriter
+// journalPriority maps the level written by the text or JSON slog handler.
+func journalPriority(line string) journal.Priority {
+	for _, l := range []struct {
+		level slog.Level
+		prio  journal.Priority
+	}{
+		{slog.LevelError, journal.PriErr},
+		{slog.LevelWarn, journal.PriWarning},
+		{slog.LevelDebug, journal.PriDebug},
+	} {
+		name := l.level.String()
+		if strings.Contains(line, "level="+name) || strings.Contains(line, `"level":"`+name+`"`) {
+			return l.prio
+		}
+	}
+	return journal.PriInfo
 }
 
-// SetupLogging configures the logging system based on the journald flag
-func SetupLogging(withJournald bool) {
-	if withJournald {
-		// Check if journald is available
-		if !journal.Enabled() {
-			log.Println("Warning: Journald not available on this system; using standard logging")
-			return
-		}
-
-		// Set up journald writer
-		writer := &journaldWriter{}
-		logWriter = writer
-		log.SetOutput(writer)
-		log.SetFlags(0) // journald adds its own timestamps
-		log.Println("Logging initialized with journald support")
+// platformLogWriter returns the journald writer if requested and available.
+func platformLogWriter(withJournald bool) (w *journaldWriter, ok bool) {
+	if !withJournald {
+		return nil, false
 	}
-	// If withJournald is false, use default logging (stdout/stderr)
+	if !journal.Enabled() {
+		fmt.Fprintln(os.Stderr, "Warning: Journald not available on this system; using standard logging")
+		return nil, false
+	}
+	return &journaldWriter{}, true
 }

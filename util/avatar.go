@@ -92,9 +92,7 @@ func LoadRemoteAvatarImage(url string) image.Image {
 		return nil
 	}
 
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
+	client := NewSafeHTTPClient(5 * time.Second)
 
 	resp, err := client.Get(url)
 	if err != nil {

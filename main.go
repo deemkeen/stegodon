@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -29,20 +30,22 @@ func main() {
 		log.Fatalln(err)
 	}
 
-	// Setup logging (journald if enabled, otherwise standard logging)
-	util.SetupLogging(conf.Conf.WithJournald)
+	// Setup structured logging (text or JSON, optionally to journald)
+	util.SetupLogging(conf)
+	util.SetAllowPrivateNetworks(conf.Conf.AllowPrivateNetworks)
+	if conf.Conf.AllowPrivateNetworks {
+		slog.Warn("SSRF guard disabled: outbound requests may reach private networks (allowPrivateNetworks)")
+	}
 
-	log.Printf("stegodon v%s", util.GetVersion())
-	log.Println("Configuration: ")
-	log.Println(util.PrettyPrint(conf))
+	slog.Info("Starting stegodon", "version", util.GetVersion())
+	slog.Info("Configuration", "config", conf.Conf)
 
 	// Start pprof server for profiling (if enabled)
 	if conf.Conf.WithPprof {
 		go func() {
-			log.Println("pprof server listening on localhost:6060")
-			log.Println("Access profiling at http://localhost:6060/debug/pprof/")
+			slog.Info("pprof server listening", "host", "localhost", "port", 6060, "url", "http://localhost:6060/debug/pprof/")
 			if err := http.ListenAndServe("localhost:6060", nil); err != nil {
-				log.Printf("pprof server error: %v", err)
+				slog.Error("pprof server error", "error", err)
 			}
 		}()
 	}

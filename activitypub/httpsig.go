@@ -1,13 +1,28 @@
 package activitypub
 
 import (
-	"code.superseriousbusiness.org/httpsig"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
+
+	"code.superseriousbusiness.org/httpsig"
+)
+
+// Accepted age of a signed request, same window as Mastodon: signatures older
+// than 12 hours or more than 1 hour in the future are rejected (replay protection).
+const (
+	signatureMaxAge     = 12 * time.Hour
+	signatureClockSkew  = 1 * time.Hour
+	signatureHeaderName = "Signature"
 )
 
 // SignRequest signs an outgoing HTTP request with the given private key
@@ -139,4 +154,112 @@ func ParsePublicKey(pemString string) (*rsa.PublicKey, error) {
 	}
 
 	return rsaPubKey, nil
+}
+
+// signatureParams parses the key="value" pairs of a Signature header.
+func signatureParams(signature string) map[string]string {
+	params := make(map[string]string)
+	for _, part := range strings.Split(signature, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		params[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(value), "\"")
+	}
+	return params
+}
+
+// signedHeaders returns the lower-cased header names covered by the signature.
+// Per the draft-cavage spec the default is just "date" when the parameter is missing.
+func signedHeaders(signature string) map[string]bool {
+	list := signatureParams(signature)["headers"]
+	if list == "" {
+		list = "date"
+	}
+	covered := make(map[string]bool)
+	for _, h := range strings.Fields(strings.ToLower(list)) {
+		covered[h] = true
+	}
+	return covered
+}
+
+// VerifyRequestFreshnessAndBody checks what the signature itself does not:
+//   - the signature covers (request-target) and host, so it cannot be replayed
+//     against another endpoint or server,
+//   - it covers date (or (created)) and that time is recent (replay protection),
+//   - for requests with a body, it covers digest and the Digest header matches the
+//     SHA-256 of the body, so the signed request cannot carry a different activity.
+//
+// Call it after VerifyRequest succeeded; now is passed in for testability.
+func VerifyRequestFreshnessAndBody(req *http.Request, body []byte, now time.Time) error {
+	signature := req.Header.Get(signatureHeaderName)
+	if signature == "" {
+		return errors.New("missing Signature header")
+	}
+	covered := signedHeaders(signature)
+
+	for _, h := range []string{"(request-target)", "host"} {
+		if !covered[h] {
+			return fmt.Errorf("signature does not cover %s", h)
+		}
+	}
+
+	// Freshness
+	var signedAt time.Time
+	switch {
+	case covered["date"]:
+		t, err := http.ParseTime(req.Header.Get("Date"))
+		if err != nil {
+			return fmt.Errorf("invalid Date header: %w", err)
+		}
+		signedAt = t
+	case covered["(created)"]:
+		created, err := strconv.ParseInt(signatureParams(signature)["created"], 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid created parameter: %w", err)
+		}
+		signedAt = time.Unix(created, 0)
+	default:
+		return errors.New("signature covers neither date nor (created)")
+	}
+	if age := now.Sub(signedAt); age > signatureMaxAge {
+		return fmt.Errorf("signature too old (%s)", age.Round(time.Second))
+	} else if -age > signatureClockSkew {
+		return fmt.Errorf("signature date is %s in the future", (-age).Round(time.Second))
+	}
+
+	// Body integrity
+	if len(body) > 0 || req.Header.Get("Digest") != "" {
+		if !covered["digest"] {
+			return errors.New("signature does not cover digest")
+		}
+		if err := verifyDigestHeader(req.Header.Get("Digest"), body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verifyDigestHeader checks a Digest header (RFC 3230) against body. The header may
+// list several algorithms; a SHA-256 entry is required and must match.
+func verifyDigestHeader(header string, body []byte) error {
+	if header == "" {
+		return errors.New("missing Digest header")
+	}
+	sum := sha256.Sum256(body)
+	for _, entry := range strings.Split(header, ",") {
+		algo, value, ok := strings.Cut(strings.TrimSpace(entry), "=")
+		if !ok || !strings.EqualFold(algo, "SHA-256") {
+			continue
+		}
+		got, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return fmt.Errorf("malformed SHA-256 digest: %w", err)
+		}
+		if subtle.ConstantTimeCompare(got, sum[:]) != 1 {
+			return errors.New("digest does not match request body")
+		}
+		return nil
+	}
+	return errors.New("no SHA-256 digest in Digest header")
 }

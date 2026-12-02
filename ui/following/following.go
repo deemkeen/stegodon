@@ -12,7 +12,7 @@ import (
 	"github.com/deemkeen/stegodon/ui/common"
 	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"
-	"log"
+	"log/slog"
 )
 
 type Model struct {
@@ -111,28 +111,28 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 						// Get local account
 						localAccErr, localAccount := database.ReadAccById(m.AccountId)
 						if localAccErr != nil {
-							log.Printf("Unfollow failed: failed to get local account: %v", localAccErr)
+							slog.Error("Unfollow failed: failed to get local account", "error", localAccErr)
 							return
 						}
 
 						// Get remote account
 						remoteAccErr, remoteAccount := database.ReadRemoteAccountById(selectedFollow.TargetAccountId)
 						if remoteAccErr != nil {
-							log.Printf("Unfollow failed: failed to get remote account: %v", remoteAccErr)
+							slog.Error("Unfollow failed: failed to get remote account", "error", remoteAccErr)
 							return
 						}
 
 						// Get config for SendUndo
 						conf, confErr := util.ReadConf()
 						if confErr != nil {
-							log.Printf("Unfollow failed: failed to read config: %v", confErr)
+							slog.Error("Unfollow failed: failed to read config", "error", confErr)
 							return
 						}
 
 						// Send Undo activity to remote server
 						if conf.Conf.WithAp {
 							if undoErr := activitypub.SendUndo(localAccount, &selectedFollow, remoteAccount, conf); undoErr != nil {
-								log.Printf("Warning: Failed to send Undo activity: %v", undoErr)
+								slog.Warn("Failed to send Undo activity", "error", undoErr)
 								// Continue with local delete even if remote notification fails
 							}
 						}
@@ -141,7 +141,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 						err = database.DeleteFollowByURI(selectedFollow.URI)
 					}
 					if err != nil {
-						log.Printf("Unfollow failed: %v", err)
+						slog.Error("Unfollow failed", "error", err)
 					}
 				}()
 
@@ -216,7 +216,7 @@ func (m Model) View() tea.View {
 			// Local follow - look up in accounts table
 			err, localAcc := database.ReadAccById(follow.TargetAccountId)
 			if err != nil {
-				log.Printf("Failed to read local account: %v", err)
+				slog.Error("Failed to read local account", "error", err)
 				continue
 			}
 			username = "@" + localAcc.Username
@@ -228,7 +228,7 @@ func (m Model) View() tea.View {
 			// Remote follow - look up in remote_accounts table
 			err, remoteAcc := database.ReadRemoteAccountById(follow.TargetAccountId)
 			if err != nil {
-				log.Printf("Failed to read remote account: %v", err)
+				slog.Error("Failed to read remote account", "error", err)
 				continue
 			}
 			username = fmt.Sprintf("@%s@%s", remoteAcc.Username, remoteAcc.Domain)
@@ -294,12 +294,12 @@ func loadFollowing(accountId uuid.UUID) tea.Cmd {
 
 		// Clean up any orphaned follows before loading
 		if err := database.CleanupOrphanedFollows(); err != nil {
-			log.Printf("Warning: Failed to cleanup orphaned follows: %v", err)
+			slog.Warn("Failed to cleanup orphaned follows", "error", err)
 		}
 
 		err, following := database.ReadFollowingByAccountId(accountId)
 		if err != nil {
-			log.Printf("Failed to load following: %v", err)
+			slog.Error("Failed to load following", "error", err)
 			return followingLoadedMsg{following: []domain.Follow{}}
 		}
 

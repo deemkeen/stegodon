@@ -1,27 +1,17 @@
 //go:build !linux
-// +build !linux
 
 package util
 
 import (
+	"fmt"
 	"io"
-	"log"
 	"os"
 )
 
-var logWriter io.Writer = os.Stderr
-
-// GetLogWriter returns the current log writer (for use by other packages)
-func GetLogWriter() io.Writer {
-	return logWriter
-}
-
-// SetupLogging configures the logging system based on the journald flag
-// On non-Linux systems, journald is not available, so we use standard logging
-func SetupLogging(withJournald bool) {
+// platformLogWriter: journald is only available on Linux.
+func platformLogWriter(withJournald bool) (w io.Writer, ok bool) {
 	if withJournald {
-		log.Println("Warning: Journald logging is not supported on this operating system")
-		log.Println("Falling back to standard logging (stdout/stderr)")
+		fmt.Fprintln(os.Stderr, "Warning: Journald logging is not supported on this operating system; using standard logging")
 	}
-	// Use default logging regardless (stdout/stderr with timestamps)
+	return nil, false
 }

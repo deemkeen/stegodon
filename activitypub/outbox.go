@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -73,11 +73,11 @@ func SendActivityWithDeps(activity any, inboxURI string, localAccount *domain.Ac
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// Read response body for debugging
 		respBody, _ := io.ReadAll(resp.Body)
-		log.Printf("Outbox: Error response from %s: status=%d body=%s", inboxURI, resp.StatusCode, string(respBody))
+		slog.Warn("Remote inbox returned error response", "component", "outbox", "inbox", inboxURI, "status", resp.StatusCode, "body", string(respBody))
 		return fmt.Errorf("remote server returned status: %d", resp.StatusCode)
 	}
 
-	log.Printf("Outbox: Sent %T to %s (status: %d)", activity, inboxURI, resp.StatusCode)
+	slog.Debug("Sent activity", "component", "outbox", "activity_type", fmt.Sprintf("%T", activity), "inbox", inboxURI, "status", resp.StatusCode)
 	return nil
 }
 
@@ -162,7 +162,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	// Add inReplyTo if this is a reply
 	if note.InReplyToURI != "" {
 		noteObj["inReplyTo"] = note.InReplyToURI
-		log.Printf("Outbox: Note %s is a reply to %s", note.Id, note.InReplyToURI)
+		slog.Debug("Note is a reply", "component", "outbox", "note_id", note.Id, "in_reply_to", note.InReplyToURI)
 	}
 
 	// Extract hashtags and add to tag array
@@ -191,7 +191,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		// Resolve via WebFinger
 		actorURI, err := resolveMentionURI(mention.Username, mention.Domain)
 		if err != nil {
-			log.Printf("Outbox: Failed to resolve mention @%s@%s: %v", mention.Username, mention.Domain, err)
+			slog.Warn("Failed to resolve mention", "component", "outbox", "handle", mention.Username+"@"+mention.Domain, "error", err)
 			continue
 		}
 
@@ -255,7 +255,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	// Get all followers
 	err, followers := database.ReadFollowersByAccountId(localAccount.Id)
 	if err != nil {
-		log.Printf("Outbox: Failed to get followers: %v", err)
+		slog.Error("Failed to get followers", "component", "outbox", "activity_type", "Create", "error", err)
 	} else if followers != nil {
 		for _, follower := range *followers {
 			// Skip local followers - they don't need federation delivery
@@ -264,7 +264,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 			}
 			err, remoteActor := database.ReadRemoteAccountById(follower.AccountId)
 			if err != nil {
-				log.Printf("Outbox: Failed to get remote actor %s: %v", follower.AccountId, err)
+				slog.Error("Failed to get remote actor for follower", "component", "outbox", "account_id", follower.AccountId, "error", err)
 				continue
 			}
 			inboxes[remoteActor.InboxURI] = true
@@ -277,7 +277,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		err, parentAccount := database.ReadRemoteAccountByActorURI(parentAuthorURI)
 		if err == nil && parentAccount != nil {
 			inboxes[parentAccount.InboxURI] = true
-			log.Printf("Outbox: Will also deliver reply to remote parent author %s@%s", parentAccount.Username, parentAccount.Domain)
+			slog.Debug("Will also deliver reply to remote parent author", "component", "outbox", "handle", parentAccount.Username+"@"+parentAccount.Domain)
 		} else {
 			// Try as local account - extract username from URI like https://domain/users/username
 			if strings.Contains(parentAuthorURI, conf.Conf.SslDomain) {
@@ -290,7 +290,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 						// Construct local inbox URI
 						localInboxURI := fmt.Sprintf("https://%s/users/%s/inbox", conf.Conf.SslDomain, parentUsername)
 						inboxes[localInboxURI] = true
-						log.Printf("Outbox: Will also deliver reply to local parent author %s", parentUsername)
+						slog.Debug("Will also deliver reply to local parent author", "component", "outbox", "username", parentUsername)
 					}
 				}
 			}
@@ -303,15 +303,15 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		err, mentionedAccount := database.ReadRemoteAccountByActorURI(mentionActorURI)
 		if err == nil && mentionedAccount != nil {
 			inboxes[mentionedAccount.InboxURI] = true
-			log.Printf("Outbox: Will also deliver to mentioned user %s@%s", mentionedAccount.Username, mentionedAccount.Domain)
+			slog.Debug("Will also deliver to mentioned user", "component", "outbox", "activity_type", "Create", "handle", mentionedAccount.Username+"@"+mentionedAccount.Domain)
 		} else {
 			// Fetch the actor if not cached
 			mentionedAccount, err = FetchRemoteActorWithDeps(mentionActorURI, defaultHTTPClient, database)
 			if err == nil && mentionedAccount != nil {
 				inboxes[mentionedAccount.InboxURI] = true
-				log.Printf("Outbox: Will also deliver to mentioned user %s@%s (fetched)", mentionedAccount.Username, mentionedAccount.Domain)
+				slog.Debug("Will also deliver to mentioned user", "component", "outbox", "activity_type", "Create", "handle", mentionedAccount.Username+"@"+mentionedAccount.Domain, "fetched", true)
 			} else {
-				log.Printf("Outbox: Could not resolve inbox for mentioned actor %s: %v", mentionActorURI, err)
+				slog.Warn("Could not resolve inbox for mentioned actor", "component", "outbox", "actor", mentionActorURI, "error", err)
 			}
 		}
 	}
@@ -321,12 +321,12 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	if err == nil && relays != nil {
 		for _, relay := range *relays {
 			inboxes[relay.InboxURI] = true
-			log.Printf("Outbox: Will also deliver to relay %s", relay.ActorURI)
+			slog.Debug("Will also deliver to relay", "component", "outbox", "activity_type", "Create", "relay", relay.ActorURI)
 		}
 	}
 
 	if len(inboxes) == 0 {
-		log.Printf("Outbox: No inboxes to deliver to")
+		slog.Info("No inboxes to deliver to", "component", "outbox", "activity_type", "Create")
 		return nil
 	}
 
@@ -342,11 +342,11 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		}
 
 		if err := database.EnqueueDelivery(queueItem); err != nil {
-			log.Printf("Outbox: Failed to queue delivery to %s: %v", inboxURI, err)
+			slog.Error("Failed to queue delivery", "component", "outbox", "activity_type", "Create", "inbox", inboxURI, "error", err)
 		}
 	}
 
-	log.Printf("Outbox: Queued Create activity for note %s to %d inboxes", note.Id, len(inboxes))
+	slog.Info("Queued activity for delivery", "component", "outbox", "activity_type", "Create", "note_id", note.Id, "count", len(inboxes))
 	return nil
 }
 
@@ -437,7 +437,7 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		// Resolve via WebFinger
 		actorURI, err := resolveMentionURI(mention.Username, mention.Domain)
 		if err != nil {
-			log.Printf("Outbox: Failed to resolve mention @%s@%s: %v", mention.Username, mention.Domain, err)
+			slog.Warn("Failed to resolve mention", "component", "outbox", "handle", mention.Username+"@"+mention.Domain, "error", err)
 			continue
 		}
 
@@ -500,7 +500,7 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	// Get all followers
 	err, followers := database.ReadFollowersByAccountId(localAccount.Id)
 	if err != nil {
-		log.Printf("Outbox: Failed to get followers for Update: %v", err)
+		slog.Error("Failed to get followers", "component", "outbox", "activity_type", "Update", "error", err)
 	} else if followers != nil {
 		for _, follower := range *followers {
 			// Skip local followers - they don't need federation delivery
@@ -509,7 +509,7 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 			}
 			err, remoteActor := database.ReadRemoteAccountById(follower.AccountId)
 			if err != nil {
-				log.Printf("Outbox: Failed to get remote actor %s: %v", follower.AccountId, err)
+				slog.Error("Failed to get remote actor for follower", "component", "outbox", "account_id", follower.AccountId, "error", err)
 				continue
 			}
 			inboxes[remoteActor.InboxURI] = true
@@ -546,15 +546,15 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		err, mentionedAccount := database.ReadRemoteAccountByActorURI(mentionActorURI)
 		if err == nil && mentionedAccount != nil {
 			inboxes[mentionedAccount.InboxURI] = true
-			log.Printf("Outbox: Will also deliver Update to mentioned user %s@%s", mentionedAccount.Username, mentionedAccount.Domain)
+			slog.Debug("Will also deliver to mentioned user", "component", "outbox", "activity_type", "Update", "handle", mentionedAccount.Username+"@"+mentionedAccount.Domain)
 		} else {
 			// Fetch the actor if not cached
 			mentionedAccount, err = FetchRemoteActorWithDeps(mentionActorURI, defaultHTTPClient, database)
 			if err == nil && mentionedAccount != nil {
 				inboxes[mentionedAccount.InboxURI] = true
-				log.Printf("Outbox: Will also deliver Update to mentioned user %s@%s (fetched)", mentionedAccount.Username, mentionedAccount.Domain)
+				slog.Debug("Will also deliver to mentioned user", "component", "outbox", "activity_type", "Update", "handle", mentionedAccount.Username+"@"+mentionedAccount.Domain, "fetched", true)
 			} else {
-				log.Printf("Outbox: Could not resolve inbox for mentioned actor %s: %v", mentionActorURI, err)
+				slog.Warn("Could not resolve inbox for mentioned actor", "component", "outbox", "actor", mentionActorURI, "error", err)
 			}
 		}
 	}
@@ -564,12 +564,12 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	if err == nil && relays != nil {
 		for _, relay := range *relays {
 			inboxes[relay.InboxURI] = true
-			log.Printf("Outbox: Will also deliver Update to relay %s", relay.ActorURI)
+			slog.Debug("Will also deliver to relay", "component", "outbox", "activity_type", "Update", "relay", relay.ActorURI)
 		}
 	}
 
 	if len(inboxes) == 0 {
-		log.Printf("Outbox: No inboxes to deliver Update to")
+		slog.Info("No inboxes to deliver to", "component", "outbox", "activity_type", "Update")
 		return nil
 	}
 
@@ -585,11 +585,11 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 		}
 
 		if err := database.EnqueueDelivery(queueItem); err != nil {
-			log.Printf("Outbox: Failed to queue Update delivery to %s: %v", inboxURI, err)
+			slog.Error("Failed to queue delivery", "component", "outbox", "activity_type", "Update", "inbox", inboxURI, "error", err)
 		}
 	}
 
-	log.Printf("Outbox: Queued Update activity for note %s to %d inboxes", note.Id, len(inboxes))
+	slog.Info("Queued activity for delivery", "component", "outbox", "activity_type", "Update", "note_id", note.Id, "count", len(inboxes))
 	return nil
 }
 
@@ -627,7 +627,7 @@ func SendDeleteWithDeps(noteId uuid.UUID, localAccount *domain.Account, conf *ut
 	// Get all followers
 	err, followers := database.ReadFollowersByAccountId(localAccount.Id)
 	if err != nil {
-		log.Printf("Outbox: Failed to get followers for Delete: %v", err)
+		slog.Error("Failed to get followers", "component", "outbox", "activity_type", "Delete", "error", err)
 	} else if followers != nil {
 		for _, follower := range *followers {
 			// Skip local followers - they don't need federation delivery
@@ -636,7 +636,7 @@ func SendDeleteWithDeps(noteId uuid.UUID, localAccount *domain.Account, conf *ut
 			}
 			err, remoteActor := database.ReadRemoteAccountById(follower.AccountId)
 			if err != nil {
-				log.Printf("Outbox: Failed to get remote actor %s: %v", follower.AccountId, err)
+				slog.Error("Failed to get remote actor for follower", "component", "outbox", "account_id", follower.AccountId, "error", err)
 				continue
 			}
 			inboxes[remoteActor.InboxURI] = true
@@ -648,12 +648,12 @@ func SendDeleteWithDeps(noteId uuid.UUID, localAccount *domain.Account, conf *ut
 	if err == nil && relays != nil {
 		for _, relay := range *relays {
 			inboxes[relay.InboxURI] = true
-			log.Printf("Outbox: Will also deliver Delete to relay %s", relay.ActorURI)
+			slog.Debug("Will also deliver to relay", "component", "outbox", "activity_type", "Delete", "relay", relay.ActorURI)
 		}
 	}
 
 	if len(inboxes) == 0 {
-		log.Printf("Outbox: No inboxes to deliver Delete to")
+		slog.Info("No inboxes to deliver to", "component", "outbox", "activity_type", "Delete")
 		return nil
 	}
 
@@ -669,11 +669,11 @@ func SendDeleteWithDeps(noteId uuid.UUID, localAccount *domain.Account, conf *ut
 		}
 
 		if err := database.EnqueueDelivery(queueItem); err != nil {
-			log.Printf("Outbox: Failed to queue Delete delivery to %s: %v", inboxURI, err)
+			slog.Error("Failed to queue delivery", "component", "outbox", "activity_type", "Delete", "inbox", inboxURI, "error", err)
 		}
 	}
 
-	log.Printf("Outbox: Queued Delete activity for note %s to %d inboxes", noteId, len(inboxes))
+	slog.Info("Queued activity for delivery", "component", "outbox", "activity_type", "Delete", "note_id", noteId, "count", len(inboxes))
 	return nil
 }
 
@@ -719,7 +719,7 @@ func SendDeleteActorWithDeps(localAccount *domain.Account, conf *util.AppConfig,
 			}
 		}
 	} else if err != nil {
-		log.Printf("Outbox: Failed to read followers for Delete(Actor): %v", err)
+		slog.Error("Failed to read followers for actor deletion", "component", "outbox", "actor", actorURI, "error", err)
 	}
 
 	if err, following := database.ReadFollowingByAccountId(localAccount.Id); err == nil && following != nil {
@@ -729,7 +729,7 @@ func SendDeleteActorWithDeps(localAccount *domain.Account, conf *util.AppConfig,
 			}
 		}
 	} else if err != nil {
-		log.Printf("Outbox: Failed to read following for Delete(Actor): %v", err)
+		slog.Error("Failed to read following for actor deletion", "component", "outbox", "actor", actorURI, "error", err)
 	}
 
 	if err, relays := database.ReadActiveRelays(); err == nil && relays != nil {
@@ -741,7 +741,7 @@ func SendDeleteActorWithDeps(localAccount *domain.Account, conf *util.AppConfig,
 	}
 
 	if len(inboxes) == 0 {
-		log.Printf("Outbox: No inboxes to deliver Delete(Actor) for %s", actorURI)
+		slog.Info("No inboxes to deliver actor deletion to", "component", "outbox", "actor", actorURI)
 		return 0, 0
 	}
 
@@ -759,7 +759,7 @@ func SendDeleteActorWithDeps(localAccount *domain.Account, conf *util.AppConfig,
 			defer mu.Unlock()
 			if err != nil {
 				failed++
-				log.Printf("Outbox: Failed to deliver Delete(Actor) to %s: %v", inbox, err)
+				slog.Warn("Failed to deliver actor deletion", "component", "outbox", "actor", actorURI, "inbox", inbox, "error", err)
 			} else {
 				sent++
 			}
@@ -767,7 +767,7 @@ func SendDeleteActorWithDeps(localAccount *domain.Account, conf *util.AppConfig,
 	}
 	wg.Wait()
 
-	log.Printf("Outbox: Delete(Actor) for %s delivered to %d inboxes (%d failed)", actorURI, sent, failed)
+	slog.Info("Delivered actor deletion", "component", "outbox", "actor", actorURI, "count", sent, "failed", failed)
 	return sent, failed
 }
 
@@ -788,7 +788,7 @@ func SendFollowWithDeps(localAccount *domain.Account, remoteActorURI string, con
 
 	// Check if trying to follow yourself
 	if remoteActor.Domain == conf.Conf.SslDomain && remoteActor.Username == localAccount.Username {
-		log.Printf("SendFollow: User %s attempted to follow themselves", localAccount.Username)
+		slog.Warn("User attempted to follow themselves", "component", "outbox", "username", localAccount.Username)
 		return fmt.Errorf("self-follow not allowed on stegodon for now")
 	}
 
@@ -796,18 +796,18 @@ func SendFollowWithDeps(localAccount *domain.Account, remoteActorURI string, con
 	err, existingFollow := database.ReadFollowByAccountIds(localAccount.Id, remoteActor.Id)
 	if err != sql.ErrNoRows && err != nil {
 		// Database error (not "not found")
-		log.Printf("SendFollow: Error checking existing follow: %v", err)
+		slog.Error("Failed to check existing follow", "component", "outbox", "error", err)
 		return fmt.Errorf("failed to check existing follow: %w", err)
 	}
 	if existingFollow != nil {
 		// Follow relationship already exists - check if accepted
 		if existingFollow.Accepted {
 			// Already following and accepted
-			log.Printf("SendFollow: User %s is already following %s@%s (accepted)", localAccount.Username, remoteActor.Username, remoteActor.Domain)
+			slog.Info("Already following remote user", "component", "outbox", "username", localAccount.Username, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 			return fmt.Errorf("already following %s@%s", remoteActor.Username, remoteActor.Domain)
 		} else {
 			// Follow exists but pending acceptance
-			log.Printf("SendFollow: User %s has pending follow request to %s@%s", localAccount.Username, remoteActor.Username, remoteActor.Domain)
+			slog.Info("Follow request already pending", "component", "outbox", "username", localAccount.Username, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 			return fmt.Errorf("follow pending %s@%s", remoteActor.Username, remoteActor.Domain)
 		}
 	}
@@ -868,7 +868,7 @@ func SendUndoWithDeps(localAccount *domain.Account, follow *domain.Follow, remot
 		},
 	}
 
-	log.Printf("Outbox: Sending Undo (unfollow) from %s to %s@%s", localAccount.Username, remoteActor.Username, remoteActor.Domain)
+	slog.Info("Sending Undo Follow", "component", "outbox", "username", localAccount.Username, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	return SendActivityWithDeps(undo, remoteActor.InboxURI, localAccount, conf, client)
 }
 
@@ -889,7 +889,7 @@ func SendLikeWithDeps(localAccount *domain.Account, noteURI string, conf *util.A
 
 	// Check if this is a local note (don't send ActivityPub for local likes)
 	if strings.Contains(authorURI, conf.Conf.SslDomain) {
-		log.Printf("Outbox: Skipping Like delivery for local note %s", noteURI)
+		slog.Debug("Skipping delivery for local note", "component", "outbox", "activity_type", "Like", "object", noteURI)
 		return nil
 	}
 
@@ -910,7 +910,7 @@ func SendLikeWithDeps(localAccount *domain.Account, noteURI string, conf *util.A
 		"object":   noteURI,
 	}
 
-	log.Printf("Outbox: Sending Like from %s for note %s to %s@%s", localAccount.Username, noteURI, remoteActor.Username, remoteActor.Domain)
+	slog.Info("Sending Like", "component", "outbox", "username", localAccount.Username, "object", noteURI, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	return SendActivityWithDeps(like, remoteActor.InboxURI, localAccount, conf, client)
 }
 
@@ -931,7 +931,7 @@ func SendUndoLikeWithDeps(localAccount *domain.Account, noteURI string, likeURI 
 
 	// Check if this is a local note (don't send ActivityPub for local unlikes)
 	if strings.Contains(authorURI, conf.Conf.SslDomain) {
-		log.Printf("Outbox: Skipping Undo Like delivery for local note %s", noteURI)
+		slog.Debug("Skipping delivery for local note", "component", "outbox", "activity_type", "Undo Like", "object", noteURI)
 		return nil
 	}
 
@@ -957,7 +957,7 @@ func SendUndoLikeWithDeps(localAccount *domain.Account, noteURI string, likeURI 
 		},
 	}
 
-	log.Printf("Outbox: Sending Undo Like from %s for note %s to %s@%s", localAccount.Username, noteURI, remoteActor.Username, remoteActor.Domain)
+	slog.Info("Sending Undo Like", "component", "outbox", "username", localAccount.Username, "object", noteURI, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	return SendActivityWithDeps(undo, remoteActor.InboxURI, localAccount, conf, client)
 }
 
@@ -978,7 +978,7 @@ func SendAnnounceWithDeps(localAccount *domain.Account, noteURI string, announce
 
 	// Check if this is a local note (don't send ActivityPub for local boosts)
 	if strings.Contains(authorURI, conf.Conf.SslDomain) {
-		log.Printf("Outbox: Skipping Announce delivery for local note %s", noteURI)
+		slog.Debug("Skipping delivery for local note", "component", "outbox", "activity_type", "Announce", "object", noteURI)
 		return nil
 	}
 
@@ -1005,7 +1005,7 @@ func SendAnnounceWithDeps(localAccount *domain.Account, noteURI string, announce
 		},
 	}
 
-	log.Printf("Outbox: Sending Announce from %s for note %s to %s@%s", localAccount.Username, noteURI, remoteActor.Username, remoteActor.Domain)
+	slog.Info("Sending Announce", "component", "outbox", "username", localAccount.Username, "object", noteURI, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	return SendActivityWithDeps(announce, remoteActor.InboxURI, localAccount, conf, client)
 }
 
@@ -1026,7 +1026,7 @@ func SendUndoAnnounceWithDeps(localAccount *domain.Account, noteURI string, anno
 
 	// Check if this is a local note (don't send ActivityPub for local unboosts)
 	if strings.Contains(authorURI, conf.Conf.SslDomain) {
-		log.Printf("Outbox: Skipping Undo Announce delivery for local note %s", noteURI)
+		slog.Debug("Skipping delivery for local note", "component", "outbox", "activity_type", "Undo Announce", "object", noteURI)
 		return nil
 	}
 
@@ -1052,7 +1052,7 @@ func SendUndoAnnounceWithDeps(localAccount *domain.Account, noteURI string, anno
 		},
 	}
 
-	log.Printf("Outbox: Sending Undo Announce from %s for note %s to %s@%s", localAccount.Username, noteURI, remoteActor.Username, remoteActor.Domain)
+	slog.Info("Sending Undo Announce", "component", "outbox", "username", localAccount.Username, "object", noteURI, "handle", remoteActor.Username+"@"+remoteActor.Domain)
 	return SendActivityWithDeps(undo, remoteActor.InboxURI, localAccount, conf, client)
 }
 
@@ -1082,7 +1082,7 @@ func SendRelayFollowWithDeps(localAccount *domain.Account, relayActorURI string,
 		}
 		// If status is "failed", we allow retry by deleting and recreating
 		if err := database.DeleteRelay(existingRelay.Id); err != nil {
-			log.Printf("Outbox: Failed to delete old relay record: %v", err)
+			slog.Error("Failed to delete old relay record", "component", "outbox", "error", err)
 		}
 	}
 
@@ -1117,7 +1117,7 @@ func SendRelayFollowWithDeps(localAccount *domain.Account, relayActorURI string,
 	}
 
 	// Send Follow activity to relay
-	log.Printf("Outbox: Sending Follow to relay %s from %s", relayActorURI, localAccount.Username)
+	slog.Info("Sending Follow to relay", "component", "outbox", "relay", relayActorURI, "username", localAccount.Username)
 	return SendActivityWithDeps(follow, relayActor.InboxURI, localAccount, conf, client)
 }
 
@@ -1155,7 +1155,7 @@ func SendRelayUnfollowWithDeps(localAccount *domain.Account, relay *domain.Relay
 		},
 	}
 
-	log.Printf("Outbox: Sending Undo Follow (unsubscribe) to relay %s from %s", relay.ActorURI, localAccount.Username)
+	slog.Info("Sending Undo Follow to relay", "component", "outbox", "relay", relay.ActorURI, "username", localAccount.Username)
 	return SendActivityWithDeps(undo, relay.InboxURI, localAccount, conf, client)
 }
 
@@ -1186,7 +1186,7 @@ func extractAuthorFromURI(objectURI string, database Database, conf *util.AppCon
 	}
 
 	// Can't determine author - caller should handle gracefully
-	log.Printf("extractAuthorFromURI: Could not determine author for %s", objectURI)
+	slog.Debug("Could not determine author for object", "component", "outbox", "object", objectURI)
 	return ""
 }
 
@@ -1204,7 +1204,7 @@ func resolveMentionURI(username, domain string) (string, error) {
 	req.Header.Set("Accept", "application/jrd+json")
 	req.Header.Set("User-Agent", "stegodon/1.0 ActivityPub")
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := util.NewSafeHTTPClient(5 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("webfinger request failed: %w", err)

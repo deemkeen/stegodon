@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"log"
+	"log/slog"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -165,7 +165,7 @@ func loadUsers() tea.Cmd {
 		database := db.GetDB()
 		err, users := database.ReadAllAccountsAdmin()
 		if err != nil {
-			log.Printf("Failed to load users: %v", err)
+			slog.Error("Failed to load users", "error", err)
 			return usersLoadedMsg{users: []domain.Account{}}
 		}
 		if users == nil {
@@ -180,7 +180,7 @@ func muteUser(userId uuid.UUID) tea.Cmd {
 		database := db.GetDB()
 		err := database.MuteUser(userId)
 		if err != nil {
-			log.Printf("Failed to mute user: %v", err)
+			slog.Error("Failed to mute user", "error", err)
 		}
 		return muteUserMsg{}
 	}
@@ -193,7 +193,7 @@ func banUser(userId uuid.UUID) tea.Cmd {
 		// Get account info for ban record
 		err, account := database.ReadAccById(userId)
 		if err != nil || account == nil {
-			log.Printf("Failed to read account for ban: %v", err)
+			slog.Error("Failed to read account for ban", "error", err)
 			return banUserMsg{}
 		}
 
@@ -207,13 +207,13 @@ func banUser(userId uuid.UUID) tea.Cmd {
 			"Banned by administrator",
 		)
 		if err != nil {
-			log.Printf("Failed to create ban record: %v", err)
+			slog.Error("Failed to create ban record", "error", err)
 		}
 
 		// Set the banned flag on the account (keep the account for tracking)
 		err = database.BanAccount(userId)
 		if err != nil {
-			log.Printf("Failed to ban account: %v", err)
+			slog.Error("Failed to ban account", "error", err)
 		}
 
 		return banUserMsg{}
@@ -226,7 +226,7 @@ func loadInfoBoxes() tea.Cmd {
 		database := db.GetDB()
 		err, boxes := database.ReadAllInfoBoxes()
 		if err != nil {
-			log.Printf("Failed to load info boxes: %v", err)
+			slog.Error("Failed to load info boxes", "error", err)
 			return infoBoxesLoadedMsg{boxes: []domain.InfoBox{}}
 		}
 		if boxes == nil {
@@ -250,7 +250,7 @@ func saveInfoBox(box *domain.InfoBox) tea.Cmd {
 			err = database.UpdateInfoBox(box)
 		}
 		if err != nil {
-			log.Printf("Failed to save info box: %v", err)
+			slog.Error("Failed to save info box", "error", err)
 		}
 		return infoBoxSavedMsg{}
 	}
@@ -261,7 +261,7 @@ func deleteInfoBox(id uuid.UUID) tea.Cmd {
 		database := db.GetDB()
 		err := database.DeleteInfoBox(id)
 		if err != nil {
-			log.Printf("Failed to delete info box: %v", err)
+			slog.Error("Failed to delete info box", "error", err)
 		}
 		return infoBoxDeletedMsg{}
 	}
@@ -272,7 +272,7 @@ func toggleInfoBox(id uuid.UUID) tea.Cmd {
 		database := db.GetDB()
 		err := database.ToggleInfoBoxEnabled(id)
 		if err != nil {
-			log.Printf("Failed to toggle info box: %v", err)
+			slog.Error("Failed to toggle info box", "error", err)
 		}
 		return infoBoxToggledMsg{}
 	}
@@ -284,7 +284,7 @@ func loadBans() tea.Cmd {
 		database := db.GetDB()
 		err, bans := database.ReadAllBans()
 		if err != nil {
-			log.Printf("Failed to load bans: %v", err)
+			slog.Error("Failed to load bans", "error", err)
 			return bansLoadedMsg{bans: []domain.Ban{}}
 		}
 		if bans == nil {
@@ -304,14 +304,14 @@ func unbanUser(banId string) tea.Cmd {
 			// Clear the banned flag on the account
 			err := database.UnbanAccount(accountId)
 			if err != nil {
-				log.Printf("Failed to unban account: %v", err)
+				slog.Error("Failed to unban account", "error", err)
 			}
 		}
 
 		// Delete the ban record
 		err := database.DeleteBan(banId)
 		if err != nil {
-			log.Printf("Failed to delete ban record: %v", err)
+			slog.Error("Failed to delete ban record", "error", err)
 		}
 		return unbanUserMsg{}
 	}
@@ -325,13 +325,13 @@ func unbanUserById(accountId uuid.UUID) tea.Cmd {
 		// Clear the banned flag on the account
 		err := database.UnbanAccount(accountId)
 		if err != nil {
-			log.Printf("Failed to unban account: %v", err)
+			slog.Error("Failed to unban account", "error", err)
 		}
 
 		// Delete the ban record (ban ID = account ID)
 		err = database.DeleteBan(accountId.String())
 		if err != nil {
-			log.Printf("Failed to delete ban record: %v", err)
+			slog.Error("Failed to delete ban record", "error", err)
 		}
 		return unbanUserMsg{}
 	}
@@ -343,7 +343,7 @@ func loadServerMessage() tea.Cmd {
 		database := db.GetDB()
 		err, msg := database.ReadServerMessage()
 		if err != nil {
-			log.Printf("Failed to load server message: %v", err)
+			slog.Error("Failed to load server message", "error", err)
 			return serverMessageLoadedMsg{message: &domain.ServerMessage{}}
 		}
 		return serverMessageLoadedMsg{message: msg}
@@ -355,7 +355,7 @@ func loadTermsAndConditions() tea.Cmd {
 		database := db.GetDB()
 		err, terms := database.GetCurrentTermsAndConditions()
 		if err != nil {
-			log.Printf("Failed to load terms and conditions: %v", err)
+			slog.Error("Failed to load terms and conditions", "error", err)
 			return termsAndConditionsLoadedMsg{terms: &domain.TermsAndConditions{
 				Id:        1,
 				Content:   "Default Terms and Conditions",
@@ -371,7 +371,7 @@ func saveTermsAndConditions(content string) tea.Cmd {
 		database := db.GetDB()
 		err := database.UpdateTermsAndConditions(content)
 		if err != nil {
-			log.Printf("Failed to save terms and conditions: %v", err)
+			slog.Error("Failed to save terms and conditions", "error", err)
 		}
 		return termsAndConditionsSavedMsg{}
 	}
@@ -382,7 +382,7 @@ func saveServerMessage(message string, enabled bool, webEnabled bool) tea.Cmd {
 		database := db.GetDB()
 		err := database.UpdateServerMessage(message, enabled, webEnabled)
 		if err != nil {
-			log.Printf("Failed to save server message: %v", err)
+			slog.Error("Failed to save server message", "error", err)
 		}
 		return serverMessageSavedMsg{}
 	}

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"log"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -215,7 +215,7 @@ func loadServerMessageForWeb() *ServerMessageView {
 	database := db.GetDB()
 	err, msg := database.ReadServerMessage()
 	if err != nil {
-		log.Printf("Failed to load server message for web: %v", err)
+		slog.Error("Failed to load server message for web", "error", err)
 		return nil
 	}
 	// Only return if web display is enabled
@@ -248,7 +248,7 @@ func HandleIndex(c *gin.Context, conf *util.AppConfig) {
 	// Get all notes from all users (local timeline)
 	err, notes := database.ReadAllNotes()
 	if err != nil {
-		log.Printf("Failed to read notes: %v", err)
+		slog.Error("Failed to read notes", "error", err)
 		c.HTML(500, "base.html", gin.H{"Title": "Error", "Error": "Failed to load timeline"})
 		return
 	}
@@ -353,7 +353,7 @@ func HandleProfile(c *gin.Context, conf *util.AppConfig) {
 	// Get user account
 	err, account := database.ReadAccByUsername(username)
 	if err != nil {
-		log.Printf("User not found: %s", username)
+		slog.Warn("User not found", "username", username)
 		c.HTML(404, "base.html", gin.H{"Title": "Not Found", "Error": "User not found"})
 		return
 	}
@@ -372,7 +372,7 @@ func HandleProfile(c *gin.Context, conf *util.AppConfig) {
 	// Get user's notes
 	err, notes := database.ReadNotesByUserId(account.Id)
 	if err != nil {
-		log.Printf("Failed to read notes for user %s: %v", username, err)
+		slog.Error("Failed to read notes for user", "username", username, "error", err)
 		c.HTML(500, "base.html", gin.H{"Title": "Error", "Error": "Failed to load user posts"})
 		return
 	}
@@ -509,7 +509,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 	// Parse note ID
 	noteId, err := uuid.Parse(noteIdStr)
 	if err != nil {
-		log.Printf("Invalid note ID: %s", noteIdStr)
+		slog.Warn("Invalid note ID", "note_id", noteIdStr)
 		c.HTML(404, "base.html", gin.H{"Title": "Not Found", "Error": "Post not found"})
 		return
 	}
@@ -517,7 +517,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 	// Get user account
 	err, account := database.ReadAccByUsername(username)
 	if err != nil {
-		log.Printf("User not found: %s", username)
+		slog.Warn("User not found", "username", username)
 		c.HTML(404, "base.html", gin.H{"Title": "Not Found", "Error": "User not found"})
 		return
 	}
@@ -525,14 +525,14 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 	// Get the note
 	err, note := database.ReadNoteId(noteId)
 	if err != nil || note == nil {
-		log.Printf("Note not found: %s", noteIdStr)
+		slog.Warn("Note not found", "note_id", noteIdStr)
 		c.HTML(404, "base.html", gin.H{"Title": "Not Found", "Error": "Post not found"})
 		return
 	}
 
 	// Verify the note belongs to this user
 	if note.CreatedBy != username {
-		log.Printf("Note %s does not belong to user %s", noteIdStr, username)
+		slog.Warn("Note does not belong to user", "note_id", noteIdStr, "username", username)
 		c.HTML(404, "base.html", gin.H{"Title": "Not Found", "Error": "Post not found"})
 		return
 	}
@@ -738,7 +738,7 @@ func HandleGlobalTimeline(c *gin.Context, conf *util.AppConfig) {
 	// Get global timeline posts (local + federated)
 	err, posts := database.ReadGlobalTimelinePosts(postsPerPage, offset)
 	if err != nil {
-		log.Printf("Failed to read global timeline: %v", err)
+		slog.Error("Failed to read global timeline", "error", err)
 		c.HTML(500, "base.html", gin.H{"Title": "Error", "Error": "Failed to load global timeline"})
 		return
 	}
@@ -749,7 +749,7 @@ func HandleGlobalTimeline(c *gin.Context, conf *util.AppConfig) {
 	// Get total count for pagination
 	totalPosts, err := database.CountGlobalTimelinePosts()
 	if err != nil {
-		log.Printf("Failed to count global timeline posts: %v", err)
+		slog.Error("Failed to count global timeline posts", "error", err)
 		totalPosts = len(*posts)
 	}
 
@@ -848,14 +848,14 @@ func HandleTagFeed(c *gin.Context, conf *util.AppConfig) {
 	// Get total count for pagination
 	totalPosts, err := database.CountNotesByHashtag(tag)
 	if err != nil {
-		log.Printf("Failed to count notes for hashtag %s: %v", tag, err)
+		slog.Error("Failed to count notes for hashtag", "hashtag", tag, "error", err)
 		totalPosts = 0
 	}
 
 	// Get notes with this hashtag
 	err, notes := database.ReadNotesByHashtag(tag, postsPerPage, offset)
 	if err != nil {
-		log.Printf("Failed to read notes for hashtag %s: %v", tag, err)
+		slog.Error("Failed to read notes for hashtag", "hashtag", tag, "error", err)
 		c.HTML(500, "base.html", gin.H{"Title": "Error", "Error": "Failed to load tagged posts"})
 		return
 	}

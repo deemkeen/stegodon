@@ -3,7 +3,7 @@ package web
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/deemkeen/stegodon/db"
@@ -34,7 +34,7 @@ func GetRSS(conf *util.AppConfig, username string) (string, error) {
 	if username != "" {
 		err, notes = db.GetDB().ReadNotesByUsername(username)
 		if err != nil {
-			log.Println(fmt.Sprintf("Could not get notes from %s!", username), err)
+			slog.Error("Could not get notes for user", "username", username, "error", err)
 			return "", errors.New("error retrieving notes by username")
 		}
 		title = fmt.Sprintf("Stegodon Notes - %s", username)
@@ -49,7 +49,7 @@ func GetRSS(conf *util.AppConfig, username string) (string, error) {
 	} else {
 		err, notes = db.GetDB().ReadAllNotes()
 		if err != nil {
-			log.Println("Could not get notes!", err)
+			slog.Error("Could not get notes", "error", err)
 			return "", errors.New("error retrieving notes")
 		}
 		title = "All Stegodon Notes"
@@ -96,7 +96,7 @@ func GetRSSItem(conf *util.AppConfig, id uuid.UUID) (string, error) {
 	err, note := db.GetDB().ReadNoteId(id)
 
 	if err != nil || note == nil {
-		log.Println("Could not get note!", err)
+		slog.Warn("Could not get note", "error", err)
 		return "", errors.New("error retrieving note by id")
 	}
 

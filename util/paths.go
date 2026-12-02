@@ -2,6 +2,7 @@ package util
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 )
@@ -20,12 +21,47 @@ func GetConfigDir() (string, error) {
 
 	configDir := filepath.Join(homeDir, AppConfigDir)
 
-	// Create directory if it doesn't exist
-	if err := os.MkdirAll(configDir, 0755); err != nil {
+	// Create directory if it doesn't exist. It holds the database (with users'
+	// private keys) and the SSH host key, so only the owner may access it.
+	if err := EnsurePrivateDir(configDir); err != nil {
 		return "", fmt.Errorf("failed to create config directory: %w", err)
 	}
 
 	return configDir, nil
+}
+
+// EnsurePrivateDir creates dir with mode 0700, or tightens an existing directory
+// that is accessible by group or others (older versions created them with 0755).
+func EnsurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		if err := os.Chmod(dir, 0700); err != nil {
+			slog.Warn("Could not restrict directory permissions", "path", dir, "error", err)
+		} else {
+			slog.Info("Restricted directory permissions to 0700", "path", dir)
+		}
+	}
+	return nil
+}
+
+// RestrictFilePermissions sets existing files to mode 0600 if group or others
+// can access them. Missing files are ignored.
+func RestrictFilePermissions(paths ...string) {
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil || info.Mode().Perm()&0077 == 0 {
+			continue
+		}
+		if err := os.Chmod(p, 0600); err != nil {
+			slog.Warn("Could not restrict file permissions", "path", p, "error", err)
+		}
+	}
 }
 
 // ResolveFilePath resolves a file path with the following priority:
@@ -85,6 +121,8 @@ func ResolveFilePathWithSubdir(subdir, filename string) string {
 	}
 
 	// Neither exists, create subdirectory and return user config path
-	os.MkdirAll(userSubdir, 0755)
+	if err := EnsurePrivateDir(userSubdir); err != nil {
+		slog.Warn("Could not create directory", "path", userSubdir, "error", err)
+	}
 	return userPath
 }

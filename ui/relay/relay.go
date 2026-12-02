@@ -2,7 +2,7 @@ package relay
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
@@ -93,7 +93,7 @@ func loadRelays() tea.Cmd {
 		database := db.GetDB()
 		err, relays := database.ReadAllRelays()
 		if err != nil {
-			log.Printf("Relay panel: Failed to load relays: %v", err)
+			slog.Error("Failed to load relays", "component", "relay_panel", "error", err)
 			return relaysLoadedMsg{relays: []domain.Relay{}}
 		}
 		if relays == nil {
@@ -110,7 +110,7 @@ func subscribeToRelay(adminAcct *domain.Account, relayURL string, config *util.A
 
 		err := activitypub.SendRelayFollow(adminAcct, actorURI, config)
 		if err != nil {
-			log.Printf("Relay panel: Failed to subscribe to relay %s: %v", actorURI, err)
+			slog.Error("Failed to subscribe to relay", "component", "relay_panel", "url", actorURI, "error", err)
 			return relayAddedMsg{err: err}
 		}
 		return relayAddedMsg{err: nil}
@@ -122,14 +122,14 @@ func unsubscribeFromRelay(adminAcct *domain.Account, relay *domain.Relay, config
 		// Send Undo Follow to relay
 		err := activitypub.SendRelayUnfollow(adminAcct, relay, config)
 		if err != nil {
-			log.Printf("Relay panel: Failed to send unsubscribe to relay %s: %v", relay.ActorURI, err)
+			slog.Error("Failed to send unsubscribe to relay", "component", "relay_panel", "url", relay.ActorURI, "error", err)
 			// Still delete locally even if remote fails
 		}
 
 		// Delete from database
 		database := db.GetDB()
 		if err := database.DeleteRelay(relay.Id); err != nil {
-			log.Printf("Relay panel: Failed to delete relay %s: %v", relay.Id, err)
+			slog.Error("Failed to delete relay", "component", "relay_panel", "relay_id", relay.Id, "error", err)
 			return relayDeletedMsg{id: relay.Id, err: err}
 		}
 
@@ -145,7 +145,7 @@ func retryRelay(adminAcct *domain.Account, relay *domain.Relay, config *util.App
 
 		err := activitypub.SendRelayFollow(adminAcct, relay.ActorURI, config)
 		if err != nil {
-			log.Printf("Relay panel: Failed to retry relay %s: %v", relay.ActorURI, err)
+			slog.Error("Failed to retry relay", "component", "relay_panel", "url", relay.ActorURI, "error", err)
 			return relayRetryMsg{err: err}
 		}
 		return relayRetryMsg{err: nil}
@@ -157,7 +157,7 @@ func toggleRelayPause(relayId uuid.UUID, paused bool) tea.Cmd {
 		database := db.GetDB()
 		err := database.UpdateRelayPaused(relayId, paused)
 		if err != nil {
-			log.Printf("Relay panel: Failed to update relay pause status: %v", err)
+			slog.Error("Failed to update relay pause status", "component", "relay_panel", "error", err)
 			return relayPausedMsg{id: relayId, paused: paused, err: err}
 		}
 		return relayPausedMsg{id: relayId, paused: paused, err: nil}
@@ -169,7 +169,7 @@ func deleteRelayContent() tea.Cmd {
 		database := db.GetDB()
 		count, err := database.DeleteRelayActivities()
 		if err != nil {
-			log.Printf("Relay panel: Failed to delete relay content: %v", err)
+			slog.Error("Failed to delete relay content", "component", "relay_panel", "error", err)
 			return relayContentDeletedMsg{count: 0, err: err}
 		}
 		return relayContentDeletedMsg{count: count, err: nil}

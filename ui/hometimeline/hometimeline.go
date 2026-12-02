@@ -2,7 +2,7 @@ package hometimeline
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -543,7 +543,7 @@ func loadHomePosts(accountId uuid.UUID) tea.Cmd {
 		database := db.GetDB()
 		err, posts := database.ReadHomeTimelinePosts(accountId, common.HomeTimelinePostLimit)
 		if err != nil {
-			log.Printf("Failed to load home timeline: %v", err)
+			slog.Error("Failed to load home timeline", "error", err)
 			return postsLoadedMsg{posts: []domain.HomePost{}}
 		}
 

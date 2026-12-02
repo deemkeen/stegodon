@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/deemkeen/stegodon/domain"
+	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"
 )
 
@@ -105,7 +106,7 @@ type DefaultHTTPClient struct {
 // NewDefaultHTTPClient creates a new default HTTP client with the specified timeout
 func NewDefaultHTTPClient(timeout time.Duration) *DefaultHTTPClient {
 	return &DefaultHTTPClient{
-		client: &http.Client{Timeout: timeout},
+		client: util.NewSafeHTTPClient(timeout),
 	}
 }
 
