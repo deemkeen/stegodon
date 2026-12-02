@@ -1,8 +1,21 @@
 #!/bin/bash
 
 # test-federation.sh
-# Helper script to set up stegodon with bore for local federation testing
-# Uses https://github.com/jkuri/bore for tunneling
+# Helper script to run stegodon behind a Cloudflare Tunnel for local federation testing.
+#
+# Modes:
+#   Quick tunnel (default, no Cloudflare account needed):
+#     ./test-federation.sh
+#     -> random https://<name>.trycloudflare.com domain, changes on every run
+#
+#   Named tunnel (stable domain, requires `cloudflared tunnel login` + a configured tunnel):
+#     CF_TUNNEL=stegodon-dev CF_HOSTNAME=dev.example.com ./test-federation.sh
+#     -> the tunnel's DNS route must point CF_HOSTNAME at this tunnel
+#        (cloudflared tunnel route dns stegodon-dev dev.example.com)
+#
+# Note: remote servers cache actors and keys per domain. With a quick tunnel every run
+# is a new domain, i.e. a fresh identity on the fediverse; use a named tunnel if you need
+# follows to survive restarts.
 
 set -e
 
@@ -14,11 +27,13 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Configuration
-BORE_ID="${BORE_ID:-stegodon-$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 10)}"
-BORE_DOMAIN="${BORE_ID}.bore.digital"
-LOCAL_PORT=9999
+LOCAL_PORT="${STEGODON_HTTPPORT:-9999}"
+SSH_PORT="${STEGODON_SSHPORT:-23232}"
+CF_TUNNEL="${CF_TUNNEL:-}"
+CF_HOSTNAME="${CF_HOSTNAME:-}"
+TUNNEL_LOG="$(mktemp -t stegodon-cloudflared.XXXXXX)"
+TUNNEL_TIMEOUT=30
 
-# Function to print colored output
 print_info() {
     echo -e "${BLUE}[INFO]${NC} $1"
 }
@@ -40,19 +55,20 @@ cleanup() {
     echo ""
     print_info "Shutting down..."
 
-    # Stop bore first
-    if [ -n "$BORE_PID" ] && kill -0 "$BORE_PID" 2>/dev/null; then
-        print_info "Stopping bore tunnel (PID: $BORE_PID)"
-        kill "$BORE_PID" 2>/dev/null || true
-    fi
-
-    # Stop stegodon
+    # Stop stegodon first so it stops accepting federation traffic
     if [ -n "$STEGODON_PID" ] && kill -0 "$STEGODON_PID" 2>/dev/null; then
         print_info "Stopping stegodon (PID: $STEGODON_PID)"
         kill "$STEGODON_PID" 2>/dev/null || true
         wait "$STEGODON_PID" 2>/dev/null || true
     fi
 
+    if [ -n "$TUNNEL_PID" ] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        print_info "Stopping cloudflared (PID: $TUNNEL_PID)"
+        kill "$TUNNEL_PID" 2>/dev/null || true
+        wait "$TUNNEL_PID" 2>/dev/null || true
+    fi
+
+    rm -f "$TUNNEL_LOG"
     print_success "Cleanup complete"
 }
 
@@ -66,70 +82,123 @@ fi
 
 print_success "Found stegodon binary"
 
-# Check if bore is installed
-if ! command -v bore &> /dev/null; then
-    print_error "bore is not installed."
-    echo "Install from: https://github.com/jkuri/bore"
-    echo "  brew install jkuri/tap/bore"
-    echo "  or download from GitHub releases"
+# Check if cloudflared is installed
+if ! command -v cloudflared &> /dev/null; then
+    print_error "cloudflared is not installed."
+    echo "Install with:"
+    echo "  brew install cloudflared"
+    echo "  or see https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
     exit 1
 fi
 
-print_success "Found bore at $(which bore)"
+print_success "Found cloudflared at $(which cloudflared)"
 
-# Check if database exists
+if [ -n "$CF_TUNNEL" ] && [ -z "$CF_HOSTNAME" ]; then
+    print_error "CF_TUNNEL is set but CF_HOSTNAME is missing."
+    echo "Usage: CF_TUNNEL=<tunnel-name> CF_HOSTNAME=<public-hostname> ./test-federation.sh"
+    exit 1
+fi
+
+# Step 1: Start the tunnel (stegodon needs the public domain before it starts)
+if [ -n "$CF_TUNNEL" ]; then
+    print_info "Starting named Cloudflare tunnel '${CF_TUNNEL}' -> http://localhost:${LOCAL_PORT}"
+    cloudflared tunnel --no-autoupdate run --url "http://localhost:${LOCAL_PORT}" "$CF_TUNNEL" >"$TUNNEL_LOG" 2>&1 &
+    TUNNEL_PID=$!
+    PUBLIC_DOMAIN="$CF_HOSTNAME"
+
+    sleep 3
+    if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        print_error "cloudflared failed to start:"
+        cat "$TUNNEL_LOG"
+        exit 1
+    fi
+else
+    # Quick tunnels refuse to start when a cloudflared config file exists
+    for cfg in "$HOME/.cloudflared/config.yml" "$HOME/.cloudflared/config.yaml"; do
+        if [ -f "$cfg" ]; then
+            print_warning "Found $cfg - quick tunnels are not supported while it exists."
+            print_warning "Move it aside temporarily or use a named tunnel (CF_TUNNEL/CF_HOSTNAME)."
+        fi
+    done
+
+    print_info "Starting Cloudflare quick tunnel -> http://localhost:${LOCAL_PORT}"
+    cloudflared tunnel --no-autoupdate --url "http://localhost:${LOCAL_PORT}" >"$TUNNEL_LOG" 2>&1 &
+    TUNNEL_PID=$!
+
+    # Wait for cloudflared to print the assigned trycloudflare.com URL
+    PUBLIC_DOMAIN=""
+    for _ in $(seq 1 "$TUNNEL_TIMEOUT"); do
+        if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+            print_error "cloudflared exited unexpectedly:"
+            cat "$TUNNEL_LOG"
+            exit 1
+        fi
+        PUBLIC_DOMAIN=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$TUNNEL_LOG" | head -n 1 | sed 's#https://##')
+        if [ -n "$PUBLIC_DOMAIN" ]; then
+            break
+        fi
+        sleep 1
+    done
+
+    if [ -z "$PUBLIC_DOMAIN" ]; then
+        print_error "Timed out after ${TUNNEL_TIMEOUT}s waiting for the quick tunnel URL:"
+        cat "$TUNNEL_LOG"
+        exit 1
+    fi
+fi
+
+print_success "Tunnel ready: https://${PUBLIC_DOMAIN}"
+
+# Show existing accounts (local database.db if present)
 if [ -f "database.db" ]; then
     print_info "Using existing database.db"
 
-    # Count existing accounts
     ACCOUNT_COUNT=$(sqlite3 database.db "SELECT COUNT(*) FROM accounts;" 2>/dev/null || echo "0")
     if [ "$ACCOUNT_COUNT" != "0" ]; then
         print_info "Found $ACCOUNT_COUNT existing account(s)"
 
-        # Show usernames
         USERNAMES=$(sqlite3 database.db "SELECT username FROM accounts;" 2>/dev/null || echo "")
         if [ -n "$USERNAMES" ]; then
             echo "Existing users:"
             echo "$USERNAMES" | while read -r user; do
-                echo "  - @$user@${BORE_DOMAIN}"
+                echo "  - @$user@${PUBLIC_DOMAIN}"
             done
         fi
     fi
 else
-    print_info "No existing database - will create on first run"
+    print_info "No local database.db - stegodon uses ~/.config/stegodon/database.db or creates it"
 fi
 
 echo ""
 
 # Set up stegodon environment
 export STEGODON_WITH_AP=true
-export STEGODON_SSLDOMAIN=${BORE_DOMAIN}
+export STEGODON_SSLDOMAIN=${PUBLIC_DOMAIN}
+export STEGODON_HTTPPORT=${LOCAL_PORT}
+export STEGODON_SSHPORT=${SSH_PORT}
 export STEGODON_WITH_PPROF=true
 export STEGODON_SHOW_GLOBAL=true
 export STEGODON_SHOW_TOS=true
 
-# Display configuration
 echo "======================================================================"
 echo -e "${GREEN}stegodon Configuration${NC}"
 echo "======================================================================"
 echo "Host:          127.0.0.1"
-echo "SSH Port:      23232"
+echo "SSH Port:      ${SSH_PORT}"
 echo "HTTP Port:     ${LOCAL_PORT}"
-echo "SSL Domain:    ${BORE_DOMAIN}"
+echo "SSL Domain:    ${PUBLIC_DOMAIN}"
 echo "ActivityPub:   enabled"
 echo "======================================================================"
 echo ""
 
-# Step 1: Start stegodon in background
+# Step 2: Start stegodon
 print_info "Starting stegodon..."
 ./stegodon &
 STEGODON_PID=$!
 
-# Wait for stegodon to start listening
 print_info "Waiting for stegodon to start..."
 sleep 2
 
-# Check if stegodon is still running
 if ! kill -0 "$STEGODON_PID" 2>/dev/null; then
     print_error "stegodon failed to start"
     exit 1
@@ -137,46 +206,51 @@ fi
 
 print_success "stegodon started (PID: $STEGODON_PID)"
 
-# Step 2: Start bore tunnel
-print_info "Starting bore tunnel: localhost:${LOCAL_PORT} -> https://${BORE_DOMAIN}"
-bore -lp ${LOCAL_PORT} -id ${BORE_ID} &
-BORE_PID=$!
-
-sleep 2
-
-# Check if bore is still running
-if ! kill -0 "$BORE_PID" 2>/dev/null; then
-    print_error "bore failed to start. Check if the ID '${BORE_ID}' is available."
-    exit 1
+# Step 3: Check the tunnel end-to-end
+# Wait until the new hostname resolves publicly before querying it locally: an early
+# lookup lets the local resolver cache NXDOMAIN, and stegodon (which resolves remote
+# instances through the same resolver) would then fail for minutes.
+if command -v dig &> /dev/null; then
+    print_info "Waiting for DNS of ${PUBLIC_DOMAIN}..."
+    for _ in $(seq 1 60); do
+        if [ -n "$(dig +short @1.1.1.1 "$PUBLIC_DOMAIN" 2>/dev/null | head -n 1)" ]; then
+            break
+        fi
+        sleep 1
+    done
+    sleep 2
 fi
 
-print_success "bore tunnel established (PID: $BORE_PID)"
+if command -v curl &> /dev/null; then
+    if curl -fsS --max-time 15 "https://${PUBLIC_DOMAIN}/.well-known/nodeinfo" >/dev/null 2>&1; then
+        print_success "Tunnel reaches stegodon (/.well-known/nodeinfo OK)"
+    else
+        print_warning "Could not reach https://${PUBLIC_DOMAIN}/.well-known/nodeinfo yet (DNS may need a few seconds)"
+    fi
+fi
 
-# Display connection info
 echo ""
 echo "======================================================================"
 echo -e "${GREEN}Federation Testing Ready${NC}"
 echo "======================================================================"
-echo "Public URL:    https://${BORE_DOMAIN}"
+echo "Public URL:    https://${PUBLIC_DOMAIN}"
 echo "Local:         http://localhost:${LOCAL_PORT}"
-echo "Tunnel ID:     ${BORE_ID}"
+if [ -n "$CF_TUNNEL" ]; then
+    echo "Tunnel:        ${CF_TUNNEL} (named)"
+else
+    echo "Tunnel:        quick tunnel (domain changes on every run)"
+fi
 echo "======================================================================"
 echo ""
 
-print_info "Connect via SSH: ${GREEN}ssh localhost -p 23232${NC}"
-print_info "Web UI:          ${GREEN}https://${BORE_DOMAIN}${NC}"
+print_info "Connect via SSH: ${GREEN}ssh localhost -p ${SSH_PORT}${NC}"
+print_info "Web UI:          ${GREEN}https://${PUBLIC_DOMAIN}${NC}"
 echo ""
-print_info "To stop: Press Ctrl+C (stops both stegodon and bore)"
+print_info "To stop: Press Ctrl+C (stops both stegodon and cloudflared)"
 echo ""
-
-# Custom bore ID usage
-if [ "$BORE_ID" = "stegodon" ]; then
-    print_info "Tip: Use a custom ID with: ${YELLOW}BORE_ID=myname ./test-federation.sh${NC}"
-    echo ""
-fi
 
 print_success "Ready for federation testing!"
 echo ""
 
 # Wait for either process to exit
-wait $STEGODON_PID $BORE_PID
+wait $STEGODON_PID $TUNNEL_PID

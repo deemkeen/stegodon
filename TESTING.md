@@ -2,6 +2,28 @@
 
 This guide explains how to test stegodon's ActivityPub federation features with real Fediverse instances (Mastodon, Pleroma, etc.) using ngrok to expose your local server.
 
+## Fastest Way: `test-federation.sh` (Cloudflare Tunnel)
+
+The helper script starts a Cloudflare Tunnel and stegodon with the matching domain in one step:
+
+```bash
+brew install cloudflared   # once
+go build
+./test-federation.sh
+```
+
+Without a Cloudflare account it uses a *quick tunnel*: a random `https://<name>.trycloudflare.com` domain that changes on every run. Remote servers cache actors per domain, so each run is a fresh fediverse identity.
+
+For a stable domain, use a named tunnel (requires `cloudflared tunnel login`, a tunnel and a DNS route):
+
+```bash
+cloudflared tunnel create stegodon-dev
+cloudflared tunnel route dns stegodon-dev dev.example.com
+CF_TUNNEL=stegodon-dev CF_HOSTNAME=dev.example.com ./test-federation.sh
+```
+
+`STEGODON_HTTPPORT` and `STEGODON_SSHPORT` are passed through if you need other ports. The manual ngrok steps below still work as an alternative.
+
 ## Quick Start (15 minutes)
 
 ### Prerequisites
