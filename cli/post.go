@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"strings"
@@ -111,13 +112,17 @@ func (h *Handler) handlePost(args []string) error {
 		}
 	}
 
+	// Store HTML-escaped like the TUI does (validation above runs on the raw text).
+	// Newlines are kept, unlike util.NormalizeInput, so piped multi-line posts are unchanged.
+	storedMessage := html.EscapeString(message)
+
 	// Create the note
 	var noteId interface{}
 	var err error
 	if inReplyToURI != "" {
-		noteId, err = h.db.CreateNoteWithReply(h.account.Id, message, inReplyToURI)
+		noteId, err = h.db.CreateNoteWithReply(h.account.Id, storedMessage, inReplyToURI)
 	} else {
-		noteId, err = h.db.CreateNote(h.account.Id, message)
+		noteId, err = h.db.CreateNote(h.account.Id, storedMessage)
 	}
 	if err != nil {
 		h.output.Error(err)

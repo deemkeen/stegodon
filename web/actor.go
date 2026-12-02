@@ -137,7 +137,7 @@ func GetNoteObject(noteId uuid.UUID, conf *util.AppConfig) (error, string) {
 	baseURL := fmt.Sprintf("https://%s", conf.Conf.SslDomain)
 
 	// Convert Markdown links and raw URLs to HTML for ActivityPub content
-	contentHTML := util.MarkdownLinksToHTML(note.Message)
+	contentHTML := util.MarkdownLinksToHTML(util.SafeText(note.Message))
 	contentHTML = util.LinkifyRawURLsHTML(contentHTML)
 
 	// Build cc list - start with followers

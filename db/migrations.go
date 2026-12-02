@@ -413,8 +413,48 @@ func (db *DB) RunMigrations() error {
 			log.Printf("Warning: Failed to seed default info boxes: %v", err)
 		}
 
+		// Remove rows left behind while foreign keys were not enforced on all connections
+		if err := db.cleanupForeignKeyOrphans(tx); err != nil {
+			log.Printf("Warning: Failed to clean up foreign key orphans: %v", err)
+		}
+
 		return nil
 	})
+}
+
+// fkOrphanCleanups delete child rows whose parent row no longer exists.
+// Before foreign keys were enforced on every pooled connection, ON DELETE CASCADE
+// only fired occasionally, so existing databases may contain such orphans.
+var fkOrphanCleanups = []struct {
+	table string
+	sql   string
+}{
+	{"note_hashtags", `DELETE FROM note_hashtags WHERE note_id NOT IN (SELECT id FROM notes) OR hashtag_id NOT IN (SELECT id FROM hashtags)`},
+	{"note_mentions", `DELETE FROM note_mentions WHERE note_id NOT IN (SELECT id FROM notes)`},
+	{"notifications", `DELETE FROM notifications WHERE account_id NOT IN (SELECT id FROM accounts)`},
+	{"upload_tokens", `DELETE FROM upload_tokens WHERE account_id NOT IN (SELECT id FROM accounts)`},
+	{"user_terms_acceptance", `DELETE FROM user_terms_acceptance WHERE user_id NOT IN (SELECT id FROM accounts)`},
+}
+
+// cleanupForeignKeyOrphans removes orphaned child rows (idempotent).
+func (db *DB) cleanupForeignKeyOrphans(tx *sql.Tx) error {
+	total := int64(0)
+	for _, c := range fkOrphanCleanups {
+		res, err := tx.Exec(c.sql)
+		if err != nil {
+			// Table may not exist in older/partial schemas
+			log.Printf("Warning: orphan cleanup for %s failed: %v", c.table, err)
+			continue
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			log.Printf("Removed %d orphaned rows from %s", n, c.table)
+			total += n
+		}
+	}
+	if total > 0 {
+		log.Printf("Foreign key orphan cleanup removed %d rows in total", total)
+	}
+	return nil
 }
 
 func (db *DB) createTableIfNotExists(tx *sql.Tx, createSQL string, tableName string) error {

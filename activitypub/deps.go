@@ -30,6 +30,7 @@ type Database interface {
 	DeleteFollowByURI(uri string) error
 	AcceptFollowByURI(uri string) error
 	ReadFollowersByAccountId(accountId uuid.UUID) (error, *[]domain.Follow)
+	ReadFollowingByAccountId(accountId uuid.UUID) (error, *[]domain.Follow)
 	DeleteFollowsByRemoteAccountId(remoteAccountId uuid.UUID) error
 
 	// Activity operations
@@ -38,6 +39,7 @@ type Database interface {
 	ReadActivityByURI(uri string) (error, *domain.Activity)
 	ReadActivityByObjectURI(objectURI string) (error, *domain.Activity)
 	DeleteActivity(id uuid.UUID) error
+	DeleteActivitiesByActorURI(actorURI string) (int64, error)
 
 	// Note operations (for replies)
 	ReadNoteByURI(objectURI string) (error, *domain.Note)

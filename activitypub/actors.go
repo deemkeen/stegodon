@@ -67,9 +67,14 @@ func FetchRemoteActorWithDeps(actorURI string, client HTTPClient, database Datab
 	}
 
 	// Parse ActivityPub actor JSON
-	body, err := io.ReadAll(resp.Body)
+	// Limit response size to prevent memory exhaustion from malicious servers
+	const maxActorSize = 1 * 1024 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxActorSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(body) > maxActorSize {
+		return nil, fmt.Errorf("actor document too large")
 	}
 
 	var actor ActorResponse
@@ -80,6 +85,22 @@ func FetchRemoteActorWithDeps(actorURI string, client HTTPClient, database Datab
 	// Validate required fields
 	if actor.ID == "" || actor.Inbox == "" || actor.PublicKey.PublicKeyPem == "" {
 		return nil, fmt.Errorf("actor missing required fields")
+	}
+
+	// The actor document must live on the host we fetched it from. Otherwise a
+	// malicious server could serve a document claiming another actor's id and
+	// overwrite that actor's cached public key and inbox.
+	// (Same host but different path is allowed, e.g. keyIds like /users/alice/main-key.)
+	if !sameHost(actor.ID, actorURI) {
+		return nil, fmt.Errorf("actor id %s does not match fetched host of %s", actor.ID, actorURI)
+	}
+
+	// The public key must belong to this actor
+	if actor.PublicKey.Owner != "" && actor.PublicKey.Owner != actor.ID {
+		return nil, fmt.Errorf("public key owner %s does not match actor id %s", actor.PublicKey.Owner, actor.ID)
+	}
+	if actor.PublicKey.ID != "" && !sameHost(actor.PublicKey.ID, actor.ID) {
+		return nil, fmt.Errorf("public key id %s is not on the actor's host %s", actor.PublicKey.ID, actor.ID)
 	}
 
 	// Extract domain from actor URI

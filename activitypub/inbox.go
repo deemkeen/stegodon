@@ -131,22 +131,67 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 		return
 	}
 
-	// If signer is different from activity actor, also fetch/cache the activity actor
+	database := deps.Database
+
+	// Authorization: the verified signer must be the activity actor, unless the
+	// signer is a relay we subscribed to that forwards content on behalf of others.
+	// The authenticated identity is the canonical actor id from the signer's actor
+	// document (not the raw keyId string, which may be e.g. /users/alice/main-key).
+	authenticatedActor := signerActor.ActorURI
+	isFromRelay := authenticatedActor != activity.Actor
+
 	var remoteActor *domain.RemoteAccount
-	if signerActorURI != activity.Actor {
-		log.Printf("Inbox: Activity signed by %s on behalf of %s", signerActorURI, activity.Actor)
+	if !isFromRelay {
+		remoteActor = signerActor
+	} else {
+		relay := findRelayByActorDomain(authenticatedActor, database)
+		if relay == nil || !relayForwardableTypes[activity.Type] {
+			log.Printf("Inbox: Rejecting %s: signer %s does not match actor %s", activity.Type, authenticatedActor, activity.Actor)
+			http.Error(w, "Signer does not match actor", http.StatusUnauthorized)
+			return
+		}
+
+		// Signer matches a relay subscription
+		if relay.Paused {
+			log.Printf("Inbox: [RELAY] Blocking content from paused relay %s (signer: %s)", relay.ActorURI, authenticatedActor)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		log.Printf("Inbox: [RELAY] Accepted %s via active relay %s on behalf of %s", activity.Type, relay.ActorURI, activity.Actor)
+
+		// Fetch/cache the original actor; relay content can be processed without it
 		remoteActor, err = GetOrFetchActorWithDeps(activity.Actor, deps.HTTPClient, deps.Database)
 		if err != nil {
 			log.Printf("Inbox: Failed to fetch activity actor %s: %v", activity.Actor, err)
-			// For relay content, we can continue without the original actor
-			// The activity will still be processed
 		}
-	} else {
-		remoteActor = signerActor
+	}
+
+	// Origin checks: objects created, updated or deleted must belong to the actor
+	switch activity.Type {
+	case "Create", "Update":
+		if obj, ok := activity.Object.(map[string]any); ok {
+			if err := checkObjectOrigin(activity.Actor, obj); err != nil {
+				log.Printf("Inbox: Rejecting %s from %s: %v", activity.Type, activity.Actor, err)
+				http.Error(w, "Object origin mismatch", http.StatusUnauthorized)
+				return
+			}
+		}
+	case "Delete":
+		var deletedURI string
+		switch obj := activity.Object.(type) {
+		case string:
+			deletedURI = obj
+		case map[string]any:
+			deletedURI, _ = obj["id"].(string)
+		}
+		if deletedURI != "" && !sameHost(deletedURI, activity.Actor) {
+			log.Printf("Inbox: Rejecting Delete of %s from %s: different host", deletedURI, activity.Actor)
+			http.Error(w, "Object origin mismatch", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	// Store activity in database (except for Announce which may need special handling for relays)
-	database := deps.Database
 
 	// Extract ObjectURI, ObjectURL and InReplyTo from the activity's object field
 	objectURI := ""
@@ -171,27 +216,6 @@ func HandleInboxWithDeps(w http.ResponseWriter, r *http.Request, username string
 				inReplyTo = reply
 			}
 		}
-	}
-
-	// For Announce activities, defer storage to the handler (relay vs regular boost have different storage needs)
-	// Set FromRelay if the signer is different from the activity actor (relay forwarding)
-	isFromRelay := signerActorURI != activity.Actor
-
-	// If signer differs from actor, check if it's from a paused relay subscription
-	// Only block if signer matches a relay we have paused - otherwise allow through
-	// (could be a regular boost from a followed user, not relay content)
-	if isFromRelay {
-		relay := findRelayByActorDomain(signerActorURI, database)
-		if relay != nil {
-			// Signer matches a relay subscription
-			if relay.Paused {
-				log.Printf("Inbox: [RELAY] Blocking content from paused relay %s (signer: %s)", relay.ActorURI, signerActorURI)
-				w.WriteHeader(http.StatusAccepted)
-				return
-			}
-			log.Printf("Inbox: [RELAY] Accepted content via active relay %s", relay.ActorURI)
-		}
-		// No relay match - not relay content, allow through (likely a regular boost)
 	}
 
 	// Store activity record for non-Create/non-Announce types immediately.
@@ -1509,6 +1533,11 @@ func handleUpdateActivityWithDeps(body []byte, username string, deps *InboxDeps)
 			return nil
 		}
 
+		// Verify authorization: only the original author may update the object
+		if existingActivity.ActorURI != update.Actor {
+			return fmt.Errorf("unauthorized: actor %s cannot update content created by %s", update.Actor, existingActivity.ActorURI)
+		}
+
 		// Update the stored activity with new content but keep activity_type as 'Create'
 		// so it still shows up in the timeline
 		existingActivity.RawJSON = string(body)
@@ -1577,6 +1606,13 @@ func handleDeleteActivityWithDeps(body []byte, username string, deps *InboxDeps)
 	if objectURI == delete.Actor {
 		// Actor deletion - remove all their activities and follows
 		log.Printf("Inbox: Actor %s deleted their account", delete.Actor)
+
+		// Remove everything the actor posted (posts, replies, boosts, ...)
+		if n, err := database.DeleteActivitiesByActorURI(objectURI); err != nil {
+			log.Printf("Inbox: Failed to delete activities of %s: %v", objectURI, err)
+		} else if n > 0 {
+			log.Printf("Inbox: Deleted %d activities of %s", n, objectURI)
+		}
 
 		// Delete remote account
 		err, remoteAcc := database.ReadRemoteAccountByActorURI(objectURI)

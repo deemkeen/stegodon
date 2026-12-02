@@ -283,10 +283,7 @@ func HandleIndex(c *gin.Context, conf *util.AppConfig) {
 	posts := make([]PostView, 0, len(paginatedNotes))
 	for _, note := range paginatedNotes {
 		// First convert markdown links, then raw URLs, then highlight hashtags and mentions
-		messageHTML := util.MarkdownLinksToHTML(note.Message)
-		messageHTML = util.LinkifyRawURLsHTML(messageHTML)
-		messageHTML = util.HighlightHashtagsHTML(messageHTML)
-		messageHTML = util.HighlightMentionsHTML(messageHTML, conf.Conf.SslDomain)
+		messageHTML := renderMessageHTML(note.Message, conf.Conf.SslDomain)
 
 		// Get reply count for this post (including remote replies when AP is enabled)
 		replyCount := countTotalRepliesForWeb(database, note.Id, conf.Conf.SslDomain, conf.Conf.WithAp)
@@ -295,7 +292,7 @@ func HandleIndex(c *gin.Context, conf *util.AppConfig) {
 			NoteId:      note.Id.String(),
 			Username:    note.CreatedBy,
 			Message:     note.Message,
-			MessageHTML: template.HTML(messageHTML),
+			MessageHTML: messageHTML,
 			TimeAgo:     formatTimeAgo(note.CreatedAt),
 			ReplyCount:  replyCount,
 			LikeCount:   note.LikeCount,
@@ -410,10 +407,7 @@ func HandleProfile(c *gin.Context, conf *util.AppConfig) {
 	posts := make([]PostView, 0, len(paginatedNotes))
 	for _, note := range paginatedNotes {
 		// First convert markdown links, then raw URLs, then highlight hashtags and mentions
-		messageHTML := util.MarkdownLinksToHTML(note.Message)
-		messageHTML = util.LinkifyRawURLsHTML(messageHTML)
-		messageHTML = util.HighlightHashtagsHTML(messageHTML)
-		messageHTML = util.HighlightMentionsHTML(messageHTML, conf.Conf.SslDomain)
+		messageHTML := renderMessageHTML(note.Message, conf.Conf.SslDomain)
 
 		// Get reply count for this post (including remote replies when AP is enabled)
 		replyCount := countTotalRepliesForWeb(database, note.Id, conf.Conf.SslDomain, conf.Conf.WithAp)
@@ -422,7 +416,7 @@ func HandleProfile(c *gin.Context, conf *util.AppConfig) {
 			NoteId:      note.Id.String(),
 			Username:    note.CreatedBy,
 			Message:     note.Message,
-			MessageHTML: template.HTML(messageHTML),
+			MessageHTML: messageHTML,
 			TimeAgo:     formatTimeAgo(note.CreatedAt),
 			ReplyCount:  replyCount,
 			LikeCount:   note.LikeCount,
@@ -550,10 +544,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 	}
 
 	// First convert markdown links, then raw URLs, then highlight hashtags and mentions
-	messageHTML := util.MarkdownLinksToHTML(note.Message)
-	messageHTML = util.LinkifyRawURLsHTML(messageHTML)
-	messageHTML = util.HighlightHashtagsHTML(messageHTML)
-	messageHTML = util.HighlightMentionsHTML(messageHTML, conf.Conf.SslDomain)
+	messageHTML := renderMessageHTML(note.Message, conf.Conf.SslDomain)
 
 	// Get reply count for this post (including remote replies when AP is enabled)
 	replyCount := countTotalRepliesForWeb(database, noteId, conf.Conf.SslDomain, conf.Conf.WithAp)
@@ -566,7 +557,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 		NoteId:       note.Id.String(),
 		Username:     note.CreatedBy,
 		Message:      note.Message,
-		MessageHTML:  template.HTML(messageHTML),
+		MessageHTML:  messageHTML,
 		TimeAgo:      formatTimeAgo(note.CreatedAt),
 		InReplyToURI: note.InReplyToURI,
 		ReplyCount:   replyCount,
@@ -582,10 +573,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 		// Try to find parent post in local notes
 		err, parentNote := database.ReadNoteByURI(note.InReplyToURI)
 		if err == nil && parentNote != nil {
-			parentMessageHTML := util.MarkdownLinksToHTML(parentNote.Message)
-			parentMessageHTML = util.LinkifyRawURLsHTML(parentMessageHTML)
-			parentMessageHTML = util.HighlightHashtagsHTML(parentMessageHTML)
-			parentMessageHTML = util.HighlightMentionsHTML(parentMessageHTML, conf.Conf.SslDomain)
+			parentMessageHTML := renderMessageHTML(parentNote.Message, conf.Conf.SslDomain)
 
 			// Get reply count for parent post (including remote replies when AP is enabled)
 			parentReplyCount := countTotalRepliesForWeb(database, parentNote.Id, conf.Conf.SslDomain, conf.Conf.WithAp)
@@ -594,7 +582,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 				NoteId:      parentNote.Id.String(),
 				Username:    parentNote.CreatedBy,
 				Message:     parentNote.Message,
-				MessageHTML: template.HTML(parentMessageHTML),
+				MessageHTML: parentMessageHTML,
 				TimeAgo:     formatTimeAgo(parentNote.CreatedAt),
 				ReplyCount:  parentReplyCount,
 				LikeCount:   parentNote.LikeCount,
@@ -608,10 +596,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 	err, replyNotes := database.ReadRepliesByNoteId(noteId)
 	if err == nil && replyNotes != nil {
 		for _, replyNote := range *replyNotes {
-			replyMessageHTML := util.MarkdownLinksToHTML(replyNote.Message)
-			replyMessageHTML = util.LinkifyRawURLsHTML(replyMessageHTML)
-			replyMessageHTML = util.HighlightHashtagsHTML(replyMessageHTML)
-			replyMessageHTML = util.HighlightMentionsHTML(replyMessageHTML, conf.Conf.SslDomain)
+			replyMessageHTML := renderMessageHTML(replyNote.Message, conf.Conf.SslDomain)
 
 			// Get reply count for this reply (including remote replies when AP is enabled)
 			replyReplyCount := countTotalRepliesForWeb(database, replyNote.Id, conf.Conf.SslDomain, conf.Conf.WithAp)
@@ -620,7 +605,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 				NoteId:      replyNote.Id.String(),
 				Username:    replyNote.CreatedBy,
 				Message:     replyNote.Message,
-				MessageHTML: template.HTML(replyMessageHTML),
+				MessageHTML: replyMessageHTML,
 				TimeAgo:     formatTimeAgo(replyNote.CreatedAt),
 				CreatedAt:   replyNote.CreatedAt,
 				ReplyCount:  replyReplyCount,
@@ -657,10 +642,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 				replyContent, replyUsername, replyDomain, replyProfileURL := parseActivityContentForWeb(&activity, database)
 
 				// Process content for display
-				replyMessageHTML := util.MarkdownLinksToHTML(replyContent)
-				replyMessageHTML = util.LinkifyRawURLsHTML(replyMessageHTML)
-				replyMessageHTML = util.HighlightHashtagsHTML(replyMessageHTML)
-				replyMessageHTML = util.HighlightMentionsHTML(replyMessageHTML, conf.Conf.SslDomain)
+				replyMessageHTML := renderMessageHTML(replyContent, conf.Conf.SslDomain)
 
 				// Get reply count for this remote reply (using object URI)
 				replyReplyCount := 0
@@ -684,7 +666,7 @@ func HandleSinglePost(c *gin.Context, conf *util.AppConfig) {
 					PostURL:     postURL,
 					IsRemote:    true,
 					Message:     replyContent,
-					MessageHTML: template.HTML(replyMessageHTML),
+					MessageHTML: replyMessageHTML,
 					TimeAgo:     formatTimeAgo(activity.CreatedAt),
 					CreatedAt:   activity.CreatedAt,
 					ReplyCount:  replyReplyCount,
@@ -775,10 +757,7 @@ func HandleGlobalTimeline(c *gin.Context, conf *util.AppConfig) {
 	postViews := make([]PostView, 0, len(*posts))
 	for _, post := range *posts {
 		// Process message HTML
-		messageHTML := util.MarkdownLinksToHTML(post.Message)
-		messageHTML = util.LinkifyRawURLsHTML(messageHTML)
-		messageHTML = util.HighlightHashtagsHTML(messageHTML)
-		messageHTML = util.HighlightMentionsHTML(messageHTML, conf.Conf.SslDomain)
+		messageHTML := renderMessageHTML(post.Message, conf.Conf.SslDomain)
 
 		// Prefer ObjectURL (web-friendly) for display, fall back to ObjectURI
 		displayURL := post.ObjectURL
@@ -795,7 +774,7 @@ func HandleGlobalTimeline(c *gin.Context, conf *util.AppConfig) {
 			ObjectURI:   post.ObjectURI,
 			IsRemote:    post.IsRemote,
 			Message:     post.Message,
-			MessageHTML: template.HTML(messageHTML),
+			MessageHTML: messageHTML,
 			TimeAgo:     formatTimeAgo(post.CreatedAt),
 			CreatedAt:   post.CreatedAt,
 			ReplyCount:  post.ReplyCount,
@@ -889,10 +868,7 @@ func HandleTagFeed(c *gin.Context, conf *util.AppConfig) {
 	posts := make([]PostView, 0, len(*notes))
 	for _, note := range *notes {
 		// First convert markdown links, then raw URLs, then highlight hashtags and mentions
-		messageHTML := util.MarkdownLinksToHTML(note.Message)
-		messageHTML = util.LinkifyRawURLsHTML(messageHTML)
-		messageHTML = util.HighlightHashtagsHTML(messageHTML)
-		messageHTML = util.HighlightMentionsHTML(messageHTML, conf.Conf.SslDomain)
+		messageHTML := renderMessageHTML(note.Message, conf.Conf.SslDomain)
 
 		// Get reply count for this post (including remote replies when AP is enabled)
 		replyCount := countTotalRepliesForWeb(database, note.Id, conf.Conf.SslDomain, conf.Conf.WithAp)
@@ -901,7 +877,7 @@ func HandleTagFeed(c *gin.Context, conf *util.AppConfig) {
 			NoteId:      note.Id.String(),
 			Username:    note.CreatedBy,
 			Message:     note.Message,
-			MessageHTML: template.HTML(messageHTML),
+			MessageHTML: messageHTML,
 			TimeAgo:     formatTimeAgo(note.CreatedAt),
 			ReplyCount:  replyCount,
 			LikeCount:   note.LikeCount,
@@ -953,4 +929,17 @@ func HandleTagFeed(c *gin.Context, conf *util.AppConfig) {
 	}
 
 	c.HTML(200, "tag.html", data)
+}
+
+// renderMessageHTML turns note text (escaped local text or plain remote text)
+// into safe HTML with clickable links, hashtags and mentions.
+// SafeText escapes everything first, so only the anchors added by the
+// following steps end up as markup.
+func renderMessageHTML(message string, localDomain string) template.HTML {
+	messageHTML := util.SafeText(message)
+	messageHTML = util.MarkdownLinksToHTML(messageHTML)
+	messageHTML = util.LinkifyRawURLsHTML(messageHTML)
+	messageHTML = util.HighlightHashtagsHTML(messageHTML)
+	messageHTML = util.HighlightMentionsHTML(messageHTML, localDomain)
+	return template.HTML(messageHTML)
 }

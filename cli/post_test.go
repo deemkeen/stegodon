@@ -371,3 +371,18 @@ func TestParseReplyToFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestPost_StoresEscapedHTML(t *testing.T) {
+	db := &mockDatabase{createdNoteID: uuid.New()}
+	handler, _ := newTestHandlerWithDB("", db)
+
+	if err := handler.Execute([]string{"post", `<script>alert(1)</script> & co`}); err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+	if strings.Contains(db.createdMessage, "<script>") {
+		t.Errorf("stored message must be HTML-escaped, got: %s", db.createdMessage)
+	}
+	if db.createdMessage != "&lt;script&gt;alert(1)&lt;/script&gt; &amp; co" {
+		t.Errorf("unexpected stored message: %s", db.createdMessage)
+	}
+}

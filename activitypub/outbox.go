@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/deemkeen/stegodon/domain"
@@ -123,7 +124,7 @@ func SendCreateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	baseURL := fmt.Sprintf("https://%s", conf.Conf.SslDomain)
 
 	// Convert Markdown links and raw URLs to HTML for ActivityPub content
-	contentHTML := util.MarkdownLinksToHTML(note.Message)
+	contentHTML := util.MarkdownLinksToHTML(util.SafeText(note.Message))
 	contentHTML = util.LinkifyRawURLsHTML(contentHTML)
 	// Convert hashtags to ActivityPub-compliant HTML links
 	contentHTML = util.HashtagsToActivityPubHTML(contentHTML, baseURL)
@@ -370,7 +371,7 @@ func SendUpdateWithDeps(note *domain.Note, localAccount *domain.Account, conf *u
 	}
 
 	// Convert Markdown links and raw URLs to HTML for ActivityPub content
-	contentHTML := util.MarkdownLinksToHTML(note.Message)
+	contentHTML := util.MarkdownLinksToHTML(util.SafeText(note.Message))
 	contentHTML = util.LinkifyRawURLsHTML(contentHTML)
 	// Convert hashtags to ActivityPub-compliant HTML links
 	contentHTML = util.HashtagsToActivityPubHTML(contentHTML, baseURL)
@@ -674,6 +675,100 @@ func SendDeleteWithDeps(noteId uuid.UUID, localAccount *domain.Account, conf *ut
 
 	log.Printf("Outbox: Queued Delete activity for note %s to %d inboxes", noteId, len(inboxes))
 	return nil
+}
+
+// SendDeleteActor tells remote servers that a local account has been deleted.
+// This is the production wrapper that uses the default HTTP client and database.
+func SendDeleteActor(localAccount *domain.Account, conf *util.AppConfig) (sent, failed int) {
+	return SendDeleteActorWithDeps(localAccount, conf, NewDBWrapper(), defaultHTTPClient)
+}
+
+// deleteActorConcurrency bounds parallel deliveries of a Delete(Actor).
+const deleteActorConcurrency = 8
+
+// SendDeleteActorWithDeps sends a Delete activity for the actor itself to the inboxes
+// of remote followers, remote accounts the user follows and active relays.
+//
+// Unlike other activities it is sent synchronously instead of via the delivery queue:
+// the queue signs at send time with the account's private key, which no longer exists
+// once the account has been deleted. Delivery is best-effort; failures are logged.
+// Must be called BEFORE the account is removed from the database.
+func SendDeleteActorWithDeps(localAccount *domain.Account, conf *util.AppConfig, database Database, client HTTPClient) (sent, failed int) {
+	actorURI := fmt.Sprintf("https://%s/users/%s", conf.Conf.SslDomain, localAccount.Username)
+	deleteActivity := map[string]any{
+		"@context": "https://www.w3.org/ns/activitystreams",
+		"id":       fmt.Sprintf("%s#delete-%s", actorURI, uuid.New().String()),
+		"type":     "Delete",
+		"actor":    actorURI,
+		"to":       []string{"https://www.w3.org/ns/activitystreams#Public"},
+		"object":   actorURI,
+	}
+
+	inboxes := make(map[string]bool)
+	addRemote := func(remoteAccountId uuid.UUID) {
+		err, remoteActor := database.ReadRemoteAccountById(remoteAccountId)
+		if err == nil && remoteActor != nil && remoteActor.InboxURI != "" {
+			inboxes[remoteActor.InboxURI] = true
+		}
+	}
+
+	if err, followers := database.ReadFollowersByAccountId(localAccount.Id); err == nil && followers != nil {
+		for _, f := range *followers {
+			if !f.IsLocal {
+				addRemote(f.AccountId)
+			}
+		}
+	} else if err != nil {
+		log.Printf("Outbox: Failed to read followers for Delete(Actor): %v", err)
+	}
+
+	if err, following := database.ReadFollowingByAccountId(localAccount.Id); err == nil && following != nil {
+		for _, f := range *following {
+			if !f.IsLocal {
+				addRemote(f.TargetAccountId)
+			}
+		}
+	} else if err != nil {
+		log.Printf("Outbox: Failed to read following for Delete(Actor): %v", err)
+	}
+
+	if err, relays := database.ReadActiveRelays(); err == nil && relays != nil {
+		for _, relay := range *relays {
+			if relay.InboxURI != "" {
+				inboxes[relay.InboxURI] = true
+			}
+		}
+	}
+
+	if len(inboxes) == 0 {
+		log.Printf("Outbox: No inboxes to deliver Delete(Actor) for %s", actorURI)
+		return 0, 0
+	}
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, deleteActorConcurrency)
+	for inboxURI := range inboxes {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(inbox string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			err := SendActivityWithDeps(deleteActivity, inbox, localAccount, conf, client)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failed++
+				log.Printf("Outbox: Failed to deliver Delete(Actor) to %s: %v", inbox, err)
+			} else {
+				sent++
+			}
+		}(inboxURI)
+	}
+	wg.Wait()
+
+	log.Printf("Outbox: Delete(Actor) for %s delivered to %d inboxes (%d failed)", actorURI, sent, failed)
+	return sent, failed
 }
 
 // SendFollow sends a Follow activity to a remote actor.

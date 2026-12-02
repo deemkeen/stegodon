@@ -42,6 +42,7 @@ type mockDatabase struct {
 	unreadCount     int
 	createError     error
 	createdNoteID   uuid.UUID
+	createdMessage  string
 	deleteAllCalled bool
 	deleteAllError  error
 	// For like/boost tests
@@ -76,6 +77,7 @@ func (m *mockDatabase) CreateNote(userId interface{}, message string) (interface
 	if m.createdNoteID == uuid.Nil {
 		m.createdNoteID = uuid.New()
 	}
+	m.createdMessage = message
 	return m.createdNoteID, nil
 }
 
@@ -87,6 +89,7 @@ func (m *mockDatabase) CreateNoteWithReply(userId interface{}, message string, i
 		m.createdNoteID = uuid.New()
 	}
 	m.inReplyToURI = inReplyToURI
+	m.createdMessage = message
 	return m.createdNoteID, nil
 }
 

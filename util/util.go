@@ -105,6 +105,22 @@ func UnescapeHTML(text string) string {
 	return text
 }
 
+// SafeText returns text in canonical HTML-escaped form, ready to be embedded in HTML.
+// It accepts both already-escaped text (local notes from the TUI are stored escaped)
+// and plain text (remote content after StripHTMLTags, legacy CLI notes), and is
+// idempotent: SafeText(SafeText(s)) == SafeText(s).
+// Every pipeline that produces HTML from note text must start with SafeText.
+func SafeText(text string) string {
+	return html.EscapeString(UnescapeHTML(text))
+}
+
+// isSafeLinkURL reports whether a (plain, unescaped) URL may be used as an href.
+// Only absolute http(s) URLs are allowed, which rules out javascript:, data:, etc.
+func isSafeLinkURL(rawURL string) bool {
+	lower := strings.ToLower(strings.TrimSpace(rawURL))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
 // StripHTMLTags removes HTML tags from a string and converts common HTML entities
 func StripHTMLTags(html string) string {
 	// Remove all HTML tags using pre-compiled regex
@@ -253,8 +269,14 @@ func MarkdownLinksToHTML(text string) string {
 	result := markdownLinkRegex.ReplaceAllStringFunc(text, func(match string) string {
 		matches := markdownLinkRegex.FindStringSubmatch(match)
 		if len(matches) == 3 {
-			linkText := html.EscapeString(matches[1])
-			linkURL := html.EscapeString(matches[2])
+			// Normalize to escaped form without double-escaping already-escaped input
+			linkText := SafeText(matches[1])
+			plainURL := UnescapeHTML(matches[2])
+			if !isSafeLinkURL(plainURL) {
+				// Drop the link (e.g. javascript: URLs) but keep the text
+				return linkText
+			}
+			linkURL := html.EscapeString(plainURL)
 			return fmt.Sprintf(`<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, linkURL, linkText)
 		}
 		return match
@@ -336,7 +358,8 @@ func LinkifyRawURLsHTML(text string) string {
 				return match
 			}
 
-			escapedURL := html.EscapeString(rawURL)
+			// Input is escaped text: normalize to avoid double-escaping (&amp;amp;)
+			escapedURL := html.EscapeString(UnescapeHTML(rawURL))
 			return fmt.Sprintf(`%s<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, prefix, escapedURL, escapedURL)
 		}
 		return match

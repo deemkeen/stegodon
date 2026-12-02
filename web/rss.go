@@ -74,7 +74,7 @@ func GetRSS(conf *util.AppConfig, username string) (string, error) {
 			}
 			email := fmt.Sprintf("%s@stegodon", note.CreatedBy)
 			// Convert Markdown links and raw URLs to HTML for RSS feed
-			contentHTML := util.MarkdownLinksToHTML(note.Message)
+			contentHTML := util.MarkdownLinksToHTML(util.SafeText(note.Message))
 			contentHTML = util.LinkifyRawURLsHTML(contentHTML)
 			feedItems = append(feedItems,
 				&feeds.Item{
@@ -114,7 +114,7 @@ func GetRSSItem(conf *util.AppConfig, id uuid.UUID) (string, error) {
 	var feedItems []*feeds.Item
 
 	// Convert Markdown links to HTML for RSS feed
-	contentHTML := util.MarkdownLinksToHTML(note.Message)
+	contentHTML := util.MarkdownLinksToHTML(util.SafeText(note.Message))
 
 	feedItems = append(feedItems,
 		&feeds.Item{

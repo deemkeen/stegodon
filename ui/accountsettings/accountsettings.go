@@ -4,12 +4,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/deemkeen/stegodon/activitypub"
 	"github.com/deemkeen/stegodon/db"
 	"github.com/deemkeen/stegodon/domain"
 	"github.com/deemkeen/stegodon/ui/common"
@@ -394,7 +397,7 @@ func (m Model) updateDelete(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, nil
 		} else if m.ConfirmStep == 1 {
 			m.Status = "Deleting account..."
-			return m, deleteAccountCmd(m.Account.Id)
+			return m, deleteAccountCmd(m.Account.Id, m.conf)
 		}
 	case "n", "N", "esc":
 		if m.ConfirmStep > 0 {
@@ -670,16 +673,55 @@ func clearStatusAfter(d time.Duration) tea.Cmd {
 	})
 }
 
-func deleteAccountCmd(accountId uuid.UUID) tea.Cmd {
+func deleteAccountCmd(accountId uuid.UUID, conf *util.AppConfig) tea.Cmd {
 	return func() tea.Msg {
 		database := db.GetDB()
+
+		// Load the account before deleting it: federation needs its private key,
+		// and the avatar file is referenced by its avatar URL.
+		accErr, account := database.ReadAccById(accountId)
+		if accErr != nil || account == nil {
+			log.Printf("Failed to load account %s for deletion: %v", accountId, accErr)
+		}
+
+		if account != nil && conf != nil && conf.Conf.WithAp {
+			// Tell remote servers the actor is gone (best-effort, must happen before deletion)
+			activitypub.SendDeleteActor(account, conf)
+
+			// Queued deliveries can no longer be signed once the account is gone
+			actorURI := fmt.Sprintf("https://%s/users/%s", conf.Conf.SslDomain, account.Username)
+			if n, err := database.DeleteDeliveriesByActor(actorURI); err != nil {
+				log.Printf("Failed to remove queued deliveries for %s: %v", actorURI, err)
+			} else if n > 0 {
+				log.Printf("Removed %d queued deliveries for %s", n, actorURI)
+			}
+		}
+
 		err := database.DeleteAccount(accountId)
 		if err != nil {
 			log.Printf("Failed to delete account %s: %v", accountId, err)
 		} else {
 			log.Printf("Successfully deleted account %s", accountId)
+			if account != nil {
+				removeAvatarFile(account.AvatarURL)
+			}
 		}
 		return deleteAccountResultMsg{err: err}
+	}
+}
+
+// removeAvatarFile deletes an uploaded avatar (URL form /avatars/<file>) from disk.
+func removeAvatarFile(avatarURL string) {
+	if !strings.HasPrefix(avatarURL, "/avatars/") {
+		return
+	}
+	filename := filepath.Base(avatarURL)
+	if filename == "." || filename == "/" || filename == ".." {
+		return
+	}
+	path := util.ResolveFilePathWithSubdir("avatars", filename)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		log.Printf("Failed to remove avatar file %s: %v", path, err)
 	}
 }
 

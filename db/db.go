@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -586,14 +587,35 @@ func (db *DB) ReadAllNotes() (error, *[]domain.Note) {
 	return nil, &notes
 }
 
+// connectionPragmas are applied by the modernc.org/sqlite driver to every new
+// connection in the pool. Setting them once via db.Exec only affects the single
+// connection that happened to run the statement.
+var connectionPragmas = []string{
+	"busy_timeout(5000)",  // Wait up to 5s for locks
+	"foreign_keys(1)",     // Enforce FK constraints (incl. ON DELETE CASCADE)
+	"synchronous(NORMAL)", // Reduces fsync calls (safe with WAL)
+	"temp_store(MEMORY)",  // Store temp tables in RAM
+	"cache_size(-64000)",  // 64MB cache per connection
+}
+
+// buildDSN returns the driver DSN for a database file with per-connection PRAGMAs.
+func buildDSN(path string) string {
+	params := make([]string, 0, len(connectionPragmas))
+	for _, p := range connectionPragmas {
+		params = append(params, "_pragma="+url.QueryEscape(p))
+	}
+	return path + "?" + strings.Join(params, "&")
+}
+
 func GetDB() *DB {
 	dbOnce.Do(func() {
 		// Resolve database path (local first, then user config dir)
 		dbPath := util.ResolveFilePath("database.db")
 		log.Printf("Using database at: %s", dbPath)
 
-		// Open database connection
-		db, err := sql.Open("sqlite", dbPath)
+		// Open database connection. Per-connection PRAGMAs are passed in the DSN so
+		// the driver applies them to every pooled connection, not just the first.
+		db, err := sql.Open("sqlite", buildDSN(dbPath))
 		if err != nil {
 			panic(err)
 		}
@@ -618,14 +640,15 @@ func GetDB() *DB {
 			log.Printf("Database journal mode: %s", journalMode)
 		}
 
-		// Optimize PRAGMAs for concurrent ActivityPub workload
-		// These need to be set as connection defaults
-		db.Exec("PRAGMA synchronous = NORMAL")      // Reduces fsync calls
-		db.Exec("PRAGMA cache_size = -64000")       // 64MB cache per connection
-		db.Exec("PRAGMA temp_store = MEMORY")       // Store temp tables in RAM
-		db.Exec("PRAGMA busy_timeout = 5000")       // Wait up to 5s for locks
-		db.Exec("PRAGMA foreign_keys = ON")         // Enable FK constraints
+		// auto_vacuum is a database-level setting (not per connection)
 		db.Exec("PRAGMA auto_vacuum = INCREMENTAL") // Better performance than FULL
+
+		var foreignKeys int
+		if err := db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+			log.Printf("Warning: foreign key enforcement is not active (foreign_keys=%d, err=%v)", foreignKeys, err)
+		} else {
+			log.Printf("Database foreign key enforcement active on all connections")
+		}
 
 		log.Printf("Database initialized with connection pooling (max 25 connections)")
 
@@ -1992,47 +2015,89 @@ func (db *DB) CountActiveUsersHalfYear() (int, error) {
 	return count, nil
 }
 
-// DeleteAccount deletes a local account and all associated data (notes, follows, activities)
+// DeleteAccount deletes a local account and all associated data: notes (with their
+// hashtag/mention links, likes, boosts and search index entries), follows, likes,
+// boosts, notifications, upload tokens and terms acceptance.
+// Remote activities are kept: they are linked by actor_uri, not account_id.
+// Queued deliveries are keyed by actor URI; see DeleteDeliveriesByActor.
 func (db *DB) DeleteAccount(accountId uuid.UUID) error {
-	return db.wrapTransaction(func(tx *sql.Tx) error {
-		// Delete all notes by this user
-		_, err := tx.Exec("DELETE FROM notes WHERE user_id = ?", accountId.String())
-		if err != nil {
-			return fmt.Errorf("failed to delete notes: %w", err)
+	id := accountId.String()
+
+	// Collect note IDs first so the search index can be cleaned up afterwards
+	var noteIds []string
+	rows, err := db.db.Query("SELECT id FROM notes WHERE user_id = ?", id)
+	if err != nil {
+		return fmt.Errorf("failed to read notes: %w", err)
+	}
+	for rows.Next() {
+		var noteId string
+		if err := rows.Scan(&noteId); err == nil {
+			noteIds = append(noteIds, noteId)
 		}
+	}
+	rows.Close()
 
-		// Delete all follows where this user is the follower or target
-		_, err = tx.Exec("DELETE FROM follows WHERE account_id = ? OR target_account_id = ?",
-			accountId.String(), accountId.String())
-		if err != nil {
-			return fmt.Errorf("failed to delete follows: %w", err)
+	// Statements are ordered children-first so they succeed with foreign keys enforced.
+	// Tables that may be missing in older schemas only log a warning.
+	steps := []struct {
+		name     string
+		query    string
+		args     int // number of times the account id is bound
+		optional bool
+	}{
+		{"note hashtags", "DELETE FROM note_hashtags WHERE note_id IN (SELECT id FROM notes WHERE user_id = ?)", 1, true},
+		{"note mentions", "DELETE FROM note_mentions WHERE note_id IN (SELECT id FROM notes WHERE user_id = ?)", 1, true},
+		{"likes on notes", "DELETE FROM likes WHERE note_id IN (SELECT id FROM notes WHERE user_id = ?)", 1, false},
+		{"boosts on notes", "DELETE FROM boosts WHERE note_id IN (SELECT id FROM notes WHERE user_id = ?)", 1, true},
+		{"notes", "DELETE FROM notes WHERE user_id = ?", 1, false},
+		{"follows", "DELETE FROM follows WHERE account_id = ? OR target_account_id = ?", 2, false},
+		{"likes", "DELETE FROM likes WHERE account_id = ?", 1, false},
+		{"boosts", "DELETE FROM boosts WHERE account_id = ?", 1, true},
+		{"notifications", "DELETE FROM notifications WHERE account_id = ? OR actor_id = ?", 2, true},
+		{"upload tokens", "DELETE FROM upload_tokens WHERE account_id = ?", 1, true},
+		{"terms acceptance", "DELETE FROM user_terms_acceptance WHERE user_id = ?", 1, true},
+		{"account", "DELETE FROM accounts WHERE id = ?", 1, false},
+	}
+
+	err = db.wrapTransaction(func(tx *sql.Tx) error {
+		for _, step := range steps {
+			args := make([]any, step.args)
+			for i := range args {
+				args[i] = id
+			}
+			if _, err := tx.Exec(step.query, args...); err != nil {
+				if step.optional && strings.Contains(err.Error(), "no such") {
+					log.Printf("Warning: failed to delete %s (table/column may not exist): %v", step.name, err)
+					continue
+				}
+				return fmt.Errorf("failed to delete %s: %w", step.name, err)
+			}
 		}
-
-		// Delete all likes by this user
-		_, err = tx.Exec("DELETE FROM likes WHERE account_id = ?", accountId.String())
-		if err != nil {
-			return fmt.Errorf("failed to delete likes: %w", err)
-		}
-
-		// Delete all delivery queue items for this user (if table exists)
-		_, err = tx.Exec("DELETE FROM delivery_queue WHERE account_id = ?", accountId.String())
-		if err != nil {
-			// Table might not exist in older schemas, log but don't fail
-			log.Printf("Warning: failed to delete delivery queue items (table may not exist): %v", err)
-		}
-
-		// Note: We don't delete activities because they're linked by actor_uri (string) not account_id
-		// Activities will remain as a historical record even after account deletion
-		// This matches ActivityPub behavior where activities persist after account deletion
-
-		// Finally, delete the account itself
-		_, err = tx.Exec("DELETE FROM accounts WHERE id = ?", accountId.String())
-		if err != nil {
-			return fmt.Errorf("failed to delete account: %w", err)
-		}
-
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	// Remove deleted notes from the full-text search index
+	for _, noteId := range noteIds {
+		db.DeleteFromFTS(noteId)
+	}
+
+	return nil
+}
+
+// DeleteDeliveriesByActor removes queued outgoing activities sent as the given actor.
+// Used when deleting an account: the queue signs at send time with the account's key,
+// so deliveries for a deleted account could never succeed.
+func (db *DB) DeleteDeliveriesByActor(actorURI string) (int64, error) {
+	// Activities are serialized with encoding/json, so the actor appears as "actor":"<uri>"
+	needle := `"actor":"` + actorURI + `"`
+	res, err := db.db.Exec(`DELETE FROM delivery_queue WHERE instr(activity_json, ?) > 0`, needle)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // MuteUser mutes a user and deletes all their posts
@@ -2209,6 +2274,55 @@ func (db *DB) DeleteActivity(id uuid.UUID) error {
 		return fmt.Errorf("failed to delete activity: %w", err)
 	}
 	return nil
+}
+
+// DeleteActivitiesByActorURI removes all stored activities of a remote actor (used when
+// the actor deletes its account), including their search index entries, and decrements
+// the reply counts their replies contributed. Returns the number of deleted activities.
+func (db *DB) DeleteActivitiesByActorURI(actorURI string) (int64, error) {
+	type activityRef struct {
+		id        string
+		inReplyTo string
+	}
+	var refs []activityRef
+	rows, err := db.db.Query(`SELECT id, COALESCE(in_reply_to, '') FROM activities WHERE actor_uri = ?`, actorURI)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read activities: %w", err)
+	}
+	for rows.Next() {
+		var ref activityRef
+		if err := rows.Scan(&ref.id, &ref.inReplyTo); err == nil {
+			refs = append(refs, ref)
+		}
+	}
+	rows.Close()
+
+	if len(refs) == 0 {
+		return 0, nil
+	}
+
+	var count int64
+	err = db.wrapTransaction(func(tx *sql.Tx) error {
+		for _, ref := range refs {
+			if ref.inReplyTo != "" {
+				db.decrementReplyCount(tx, ref.inReplyTo)
+			}
+		}
+		result, err := tx.Exec(`DELETE FROM activities WHERE actor_uri = ?`, actorURI)
+		if err != nil {
+			return err
+		}
+		count, _ = result.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to delete activities: %w", err)
+	}
+
+	for _, ref := range refs {
+		db.DeleteFromFTS(ref.id)
+	}
+	return count, nil
 }
 
 // ReadRemoteAccountByActorURI reads a remote account by its ActivityPub actor URI
@@ -4909,6 +5023,9 @@ const (
 	sqlSelectUserTermsAcceptance = `SELECT id, user_id, terms_id, accepted_at FROM user_terms_acceptance WHERE user_id = ?`
 )
 
+// defaultTermsContent is shown (and stored on first acceptance) when no terms were set.
+const defaultTermsContent = "Default Terms and Conditions"
+
 // GetCurrentTermsAndConditions returns the current terms and conditions
 func (db *DB) GetCurrentTermsAndConditions() (error, *domain.TermsAndConditions) {
 	row := db.db.QueryRow(sqlSelectTermsAndConditions)
@@ -4919,7 +5036,7 @@ func (db *DB) GetCurrentTermsAndConditions() (error, *domain.TermsAndConditions)
 		// No terms exist yet, return default terms
 		return nil, &domain.TermsAndConditions{
 			Id:        1,
-			Content:   "Default Terms and Conditions",
+			Content:   defaultTermsContent,
 			UpdatedAt: time.Now(),
 		}
 	}
@@ -4941,7 +5058,14 @@ func (db *DB) UpdateTermsAndConditions(content string) error {
 // RecordUserTermsAcceptance records that a user has accepted the terms and conditions
 func (db *DB) RecordUserTermsAcceptance(userId uuid.UUID) error {
 	return db.wrapTransaction(func(tx *sql.Tx) error {
-		_, err := tx.Exec(sqlInsertUserTermsAcceptance, userId.String(), time.Now().Format(time.RFC3339))
+		// Acceptances reference terms_and_conditions(id = 1) via foreign key. When no
+		// terms were ever saved, the UI shows the built-in default text; persist it so
+		// the reference is valid. Existing terms are left untouched.
+		now := time.Now().Format(time.RFC3339)
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO terms_and_conditions(id, content, updated_at) VALUES (1, ?, ?)`, defaultTermsContent, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(sqlInsertUserTermsAcceptance, userId.String(), now)
 		return err
 	})
 }
@@ -4974,7 +5098,7 @@ func (db *DB) UserNeedsToAcceptTerms(userId uuid.UUID) (bool, error) {
 	}
 
 	// Check if terms are just the default (no real terms set)
-	if terms.Content == "Default Terms and Conditions" {
+	if terms.Content == defaultTermsContent {
 		return false, nil
 	}
 

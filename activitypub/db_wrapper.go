@@ -82,6 +82,10 @@ func (w *DBWrapper) ReadFollowersByAccountId(accountId uuid.UUID) (error, *[]dom
 	return w.db.ReadFollowersByAccountId(accountId)
 }
 
+func (w *DBWrapper) ReadFollowingByAccountId(accountId uuid.UUID) (error, *[]domain.Follow) {
+	return w.db.ReadFollowingByAccountId(accountId)
+}
+
 func (w *DBWrapper) DeleteFollowsByRemoteAccountId(remoteAccountId uuid.UUID) error {
 	return w.db.DeleteFollowsByRemoteAccountId(remoteAccountId)
 }
@@ -106,6 +110,10 @@ func (w *DBWrapper) ReadActivityByObjectURI(objectURI string) (error, *domain.Ac
 
 func (w *DBWrapper) DeleteActivity(id uuid.UUID) error {
 	return w.db.DeleteActivity(id)
+}
+
+func (w *DBWrapper) DeleteActivitiesByActorURI(actorURI string) (int64, error) {
+	return w.db.DeleteActivitiesByActorURI(actorURI)
 }
 
 // Note operations

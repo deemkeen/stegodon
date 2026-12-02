@@ -310,6 +310,21 @@ func (m *MockDatabase) ReadFollowersByAccountId(accountId uuid.UUID) (error, *[]
 	return nil, &followers
 }
 
+func (m *MockDatabase) ReadFollowingByAccountId(accountId uuid.UUID) (error, *[]domain.Follow) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.ForceError != nil {
+		return m.ForceError, nil
+	}
+	var following []domain.Follow
+	for _, follow := range m.Follows {
+		if follow.AccountId == accountId {
+			following = append(following, *follow)
+		}
+	}
+	return nil, &following
+}
+
 func (m *MockDatabase) DeleteFollowsByRemoteAccountId(remoteAccountId uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -386,6 +401,24 @@ func (m *MockDatabase) ReadActivityByObjectURI(objectURI string) (error, *domain
 		return nil, nil
 	}
 	return nil, activity
+}
+
+func (m *MockDatabase) DeleteActivitiesByActorURI(actorURI string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ForceError != nil {
+		return 0, m.ForceError
+	}
+	var count int64
+	for id, a := range m.Activities {
+		if a.ActorURI == actorURI {
+			delete(m.Activities, id)
+			delete(m.ActivitiesByURI, a.ActivityURI)
+			delete(m.ActivitiesByObj, a.ObjectURI)
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (m *MockDatabase) DeleteActivity(id uuid.UUID) error {
