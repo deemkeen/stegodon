@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"charm.land/ssh"
 	"charm.land/wish/v2"
 	"charm.land/wish/v2/bubbletea"
 	"charm.land/wish/v2/logging"
-	"github.com/charmbracelet/ssh"
 	"github.com/deemkeen/stegodon/activitypub"
 	"github.com/deemkeen/stegodon/db"
 	"github.com/deemkeen/stegodon/middleware"
@@ -47,8 +47,13 @@ const (
 	httpMaxHeaderBytes    = 64 << 10
 )
 
-// listenAddr joins host and port; an empty host listens on all interfaces.
+// listenAddr joins host and port. An empty host and 0.0.0.0 listen on all
+// interfaces, IPv4 and IPv6 (0.0.0.0 alone would drop IPv6, e.g. "localhost"
+// resolving to ::1 inside containers).
 func listenAddr(host string, port int) string {
+	if host == "0.0.0.0" {
+		host = ""
+	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 

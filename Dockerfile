@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.26-alpine3.23 AS builder
+FROM golang:1.27-alpine3.24 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git
@@ -20,7 +20,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o stegodon .
 
 # Final stage
-FROM alpine:3.23
+FROM alpine:3.24
 
 # Install runtime dependencies
 RUN apk add --no-cache ca-certificates wget ncurses-terminfo-base
@@ -54,7 +54,7 @@ ENV STEGODON_HOST=0.0.0.0 \
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:9999/feed || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 
 # Run stegodon
 CMD ["stegodon"]

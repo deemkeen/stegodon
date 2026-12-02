@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/charmbracelet/ssh"
+	"charm.land/ssh"
 	"github.com/deemkeen/stegodon/domain"
 	"github.com/deemkeen/stegodon/util"
 	"github.com/google/uuid"

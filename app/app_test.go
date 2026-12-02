@@ -18,7 +18,7 @@ func TestNewHTTPServerHasTimeouts(t *testing.T) {
 func TestListenAddr(t *testing.T) {
 	cases := map[string]string{
 		listenAddr("127.0.0.1", 9999): "127.0.0.1:9999",
-		listenAddr("0.0.0.0", 9999):   "0.0.0.0:9999",
+		listenAddr("0.0.0.0", 9999):   ":9999",
 		listenAddr("", 9999):          ":9999",
 		listenAddr("::1", 9999):       "[::1]:9999",
 	}

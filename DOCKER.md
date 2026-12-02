@@ -302,7 +302,7 @@ The Dockerfile includes a health check that pings the RSS feed endpoint every 30
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:9999/feed || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 ```
 
 Check health status:

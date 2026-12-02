@@ -259,7 +259,7 @@ go build
 ```
 
 **Requirements:**
-- Go 1.26+
+- Go 1.27+
 - Terminal with 24-bit color, 115x28 minimum
 - OSC 8 support for clickable links (optional: Ghostty, iTerm2, Kitty)
 

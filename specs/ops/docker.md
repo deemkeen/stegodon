@@ -28,8 +28,8 @@ Images are automatically built and published on every commit.
 
 | Stage | Image | Purpose |
 |-------|-------|---------|
-| Builder | `golang:1.26-alpine3.23` | Compile Go binary |
-| Runtime | `alpine:3.23` | Minimal production image |
+| Builder | `golang:1.27-alpine3.24` | Compile Go binary |
+| Runtime | `alpine:3.24` | Minimal production image |
 
 ---
 
@@ -39,7 +39,7 @@ Images are automatically built and published on every commit.
 
 ```dockerfile
 # Build stage
-FROM golang:1.26-alpine3.23 AS builder
+FROM golang:1.27-alpine3.24 AS builder
 RUN apk add --no-cache git
 WORKDIR /build
 COPY go.mod go.sum ./
@@ -48,7 +48,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o stegodon .
 
 # Final stage
-FROM alpine:3.21
+FROM alpine:3.24
 RUN apk add --no-cache ca-certificates wget ncurses-terminfo-base
 RUN addgroup -g 1000 stegodon && \
     adduser -D -u 1000 -G stegodon stegodon
@@ -63,7 +63,7 @@ ENV STEGODON_HOST=0.0.0.0 \
     STEGODON_HTTPPORT=9999 \
     TERM=xterm-256color
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:9999/feed || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 CMD ["stegodon"]
 ```
 
@@ -229,7 +229,7 @@ docker run --rm \
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:9999/feed || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 ```
 
 | Parameter | Value |
