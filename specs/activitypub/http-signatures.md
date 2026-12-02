@@ -166,8 +166,26 @@ Restore Request Body (consumed during read)
 Verify Signature
       │
       ├── Failed → Return 401 Unauthorized
-      └── Success → Process Activity
+      └── Success → Continue
+            │
+            ▼
+VerifyRequestFreshnessAndBody
+      │
+      ├── (request-target) or host not signed → 401
+      ├── date / (created) not signed, older than 12h
+      │   or more than 1h in the future       → 401
+      ├── body present but digest not signed,
+      │   Digest missing or ≠ SHA-256(body)   → 401
+      └── OK → Authorization (signer = actor, or subscribed relay)
+            │
+            ▼
+      Process Activity
 ```
+
+The signature library only checks that the signature matches the signed headers.
+`VerifyRequestFreshnessAndBody` (`activitypub/httpsig.go`) adds what it does not:
+a captured request cannot be replayed after 12 hours, sent to another endpoint or
+server, or reused with a different body.
 
 ---
 
@@ -295,13 +313,16 @@ This distinction is critical for:
 | Invalid signature format | 401 | Could not extract keyId |
 | Failed to fetch signer | 400 | Could not retrieve actor for verification |
 | Verification failed | 401 | Signature does not match |
+| Stale or unsigned date | 401 | Date older than 12h, >1h in the future, or not signed |
+| Digest mismatch | 401 | Body does not match the signed `Digest` header |
+| Signer does not match actor | 401 | Signer is neither the actor nor a subscribed relay |
 
 ---
 
 ## Security Considerations
 
-1. **Date Header Validation**: Remote servers may reject requests with stale dates
-2. **Digest Verification**: Ensures body wasn't tampered with in transit
+1. **Date Header Validation**: Incoming signatures must cover `date` (or `(created)`) and be at most 12 hours old and at most 1 hour in the future (same window as Mastodon)
+2. **Digest Verification**: Incoming requests with a body must sign `digest`, and the `Digest` header must match the SHA-256 of the body
 3. **Key Rotation**: Actor re-fetch updates cached public keys
 4. **HTTPS Only**: All ActivityPub endpoints require HTTPS
 

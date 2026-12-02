@@ -2,14 +2,17 @@ conf:
   host: 0.0.0.0 # local server ip
   sshPort: 23232 # ssh login port
   httpPort: 9999 # local http port
-  sslDomain: example.com  # your hosted ssl domain (use ngrok domain for local testing)
+  sslDomain: example.com  # your hosted ssl domain (for local testing see ./test-federation.sh)
   withAp: false # activitypub (experimental!)
   single: false # single-user mode (only one user can register)
   closed: false # closed registration (no new users can register)
 
-# For local federation testing:
-# 1. Run: ./test-federation.sh
-# 2. Or manually:
-#    - Start ngrok: ngrok http 9999
-#    - Run with: STEGODON_WITH_AP=true STEGODON_SSLDOMAIN=your-ngrok-domain.ngrok-free.app ./stegodon
-# See TESTING.md for complete instructions
+# Optional settings (environment variables override them):
+#  trustedProxies: ""            # reverse proxy IPs/CIDRs allowed to set X-Forwarded-For
+#                                # (empty: loopback + private networks, "none": no proxy)
+#  allowPrivateNetworks: false   # development only: allow outbound requests to private addresses
+#  logFormat: text               # text or json
+#  logLevel: info                # debug, info, warn, error
+
+# For local federation testing run ./test-federation.sh (Cloudflare Tunnel),
+# see TESTING.md for complete instructions.

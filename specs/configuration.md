@@ -67,10 +67,19 @@ type AppConfig struct {
 |--------|----------|--------------|---------|-------------|
 | Node Description | `nodeDescription` | `STEGODON_NODE_DESCRIPTION` | (empty) | Server description for NodeInfo |
 
+### Security
+
+| Option | YAML Key | Env Variable | Default | Description |
+|--------|----------|--------------|---------|-------------|
+| Trusted Proxies | `trustedProxies` | `STEGODON_TRUSTED_PROXIES` | (empty = loopback + private networks) | Comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For`/`X-Real-IP` are trusted; `none` trusts no proxy |
+| Allow Private Networks | `allowPrivateNetworks` | `STEGODON_ALLOW_PRIVATE_NETWORKS` | `false` | Disable the SSRF guard for outbound requests (development only) |
+
 ### Debugging
 
 | Option | YAML Key | Env Variable | Default | Description |
 |--------|----------|--------------|---------|-------------|
+| Log Format | `logFormat` | `STEGODON_LOG_FORMAT` | `text` | `text` or `json` (structured slog output) |
+| Log Level | `logLevel` | `STEGODON_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | Journald | `withJournald` | `STEGODON_WITH_JOURNALD` | `false` | Use systemd journald logging |
 | Pprof | `withPprof` | `STEGODON_WITH_PPROF` | `false` | Enable pprof on :6060 |
 
@@ -262,8 +271,8 @@ When `withAp: true`:
 ### Local Testing
 
 ```bash
-# Using ngrok
-STEGODON_WITH_AP=true STEGODON_SSLDOMAIN=your-domain.ngrok-free.app ./stegodon
+# Cloudflare quick tunnel + stegodon with the matching domain (see TESTING.md)
+./test-federation.sh
 ```
 
 ---

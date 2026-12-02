@@ -149,8 +149,14 @@ STEGODON_SHOW_GLOBAL=true         # Show global timeline (local + all federated 
 STEGODON_SHOW_TOS=true            # Show terms of service acceptance screen on login
 STEGODON_IDLE_TIMEOUT=60          # SSH session idle timeout in minutes (default: 30)
 
-# Logging (Linux only)
-STEGODON_WITH_JOURNALD=true       # Send logs to systemd journald
+# Security
+STEGODON_TRUSTED_PROXIES=10.0.0.5 # Reverse proxies allowed to set X-Forwarded-For (default: loopback + private networks, "none" = no proxy)
+STEGODON_ALLOW_PRIVATE_NETWORKS=true  # Development only: allow outbound requests to private/loopback addresses
+
+# Logging
+STEGODON_LOG_FORMAT=json          # Structured log output: text (default) or json
+STEGODON_LOG_LEVEL=debug          # debug, info (default), warn, error
+STEGODON_WITH_JOURNALD=true       # Send logs to systemd journald (Linux only)
 
 # Profiling (development/debugging)
 STEGODON_WITH_PPROF=true          # Enable pprof profiler on localhost:6060

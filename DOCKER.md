@@ -237,6 +237,11 @@ Adjust these based on your needs and user count.
 1. **SSH Keys:** Users authenticate with their SSH public keys. The container generates a unique SSH host key on first run.
 
 2. **Reverse Proxy:** Always use a reverse proxy with HTTPS for production ActivityPub federation.
+   stegodon only trusts `X-Forwarded-For` / `X-Real-IP` from loopback and private addresses
+   (which covers a proxy container in the same Docker network), so clients cannot fake their IP
+   to get around the rate limits. If your proxy connects from a public address, list it with
+   `STEGODON_TRUSTED_PROXIES=<ip or cidr>`; with `STEGODON_TRUSTED_PROXIES=none` the headers
+   are ignored completely.
 
 3. **Firewall:** Only expose necessary ports:
    - Port 23232: SSH access

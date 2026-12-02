@@ -34,7 +34,7 @@ STEGODON_SSH_ONLY=true ./stegodon
 ## Configuration
 
 Environment variables:
-- `STEGODON_HOST` - Server IP (default: 127.0.0.1)
+- `STEGODON_HOST` - Bind address for SSH and HTTP (default: 127.0.0.1; use 0.0.0.0 in Docker)
 - `STEGODON_SSHPORT` - SSH port (default: 23232)
 - `STEGODON_HTTPPORT` - HTTP port (default: 9999)
 - `STEGODON_SSLDOMAIN` - Public domain for ActivityPub (default: example.com)
@@ -47,6 +47,10 @@ Environment variables:
 - `STEGODON_SHOW_GLOBAL` - Show global timeline in TUI and web (default: false)
 - `STEGODON_SHOW_TOS` - Show terms of service acceptance screen (default: false)
 - `STEGODON_IDLE_TIMEOUT` - SSH session idle timeout in minutes (default: 30)
+- `STEGODON_TRUSTED_PROXIES` - Comma-separated reverse proxy IPs/CIDRs trusted for X-Forwarded-For (default: loopback + private networks; `none` = trust no proxy)
+- `STEGODON_ALLOW_PRIVATE_NETWORKS` - Disable the SSRF guard for outbound requests, development only (default: false)
+- `STEGODON_LOG_FORMAT` - `text` or `json` (default: text)
+- `STEGODON_LOG_LEVEL` - `debug`, `info`, `warn`, `error` (default: info)
 - `STEGODON_WITH_JOURNALD` - Linux journald logging (default: false)
 - `STEGODON_WITH_PPROF` - Enable pprof on localhost:6060 (default: false)
 
@@ -106,7 +110,9 @@ SQLite with WAL mode. Singleton pattern with connection pooling (max 25 connecti
 
 **ActivityPub tables:** `follows`, `remote_accounts`, `activities`, `likes`, `boosts`, `delivery_queue`, `note_mentions`, `relays`
 
-**Admin/feature tables:** `bans`, `notifications`, `info_boxes`, `server_message`, `upload_tokens`, `terms_and_conditions`, `user_terms_acceptance`
+**Admin/feature tables:** `bans`, `notifications`, `info_boxes`, `server_message`, `upload_tokens`, `terms_and_conditions`, `user_terms_acceptance`, `deleted_usernames` (names of deleted accounts stay reserved; actor/WebFinger answer 410)
+
+**Bookkeeping:** `schema_migrations` (names of one-time data migrations already applied)
 
 **Full-text search tables:** `posts_fts` (FTS5 virtual table, content + author only), `posts_fts_lookup` (source_id → fts_rowid mapping with source_type and created_at)
 
@@ -169,6 +175,21 @@ stegodon/
 ```
 
 ## Key Patterns
+
+### Database Migrations
+
+`db.RunStartupMigrations()` (`db/schema_migrations.go`) runs on every start:
+- Schema steps (`CREATE TABLE/INDEX IF NOT EXISTS`, `ADD COLUMN`) are idempotent and always run.
+- Data migrations (backfills, cleanups, seeding, key conversion) run once via `runOnce` / `runOnceTx` and are recorded by name in `schema_migrations`; a failed one is retried on the next start.
+- Add a new data migration with a new name constant (next number). Never rename or reuse a name.
+
+### Outbound HTTP
+
+Requests to URLs from remote servers (actors, objects, WebFinger, avatars, deliveries) must use `util.NewSafeHTTPClient` (or the activitypub `defaultHTTPClient`, which wraps it). It blocks loopback/private/link-local targets after DNS resolution and on redirects (SSRF guard). `STEGODON_ALLOW_PRIVATE_NETWORKS=true` disables it for local development.
+
+### Logging
+
+Use `log/slog` with a constant message and key/value attributes (`slog.Warn("Signature verification failed", "signer", uri, "error", err)`). `util.SetupLogging` installs the handler (text/JSON, optional journald); do not capture `slog.Default()` in package-level variables, since they would be created before setup.
 
 ### Auto-Refresh View Pattern
 
