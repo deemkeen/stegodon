@@ -12,7 +12,13 @@ permissions:
   packages: write
 
 jobs:
+  test:
+    uses: ./.github/workflows/pr-test.yml
+    permissions:
+      contents: read
+
   docker-alpine:
+    needs: test
     runs-on: ubuntu-latest
     name: Build Alpine-based image
     # Skip branch build if this push also includes a tag (avoid duplicate builds)

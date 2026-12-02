@@ -9,7 +9,13 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    uses: ./.github/workflows/pr-test.yml
+    permissions:
+      contents: read
+
   release:
+    needs: test
     runs-on: ubuntu-latest
 
     steps:
@@ -40,6 +46,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           TAG_NAME="${GITHUB_REF#refs/tags/}"
+          RELEASE_LINK="[$TAG_NAME](https://github.com/deemkeen/stegodon/releases/tag/$TAG_NAME)"
+          FALLBACK="🦣 Stegodon $RELEASE_LINK released!"
 
           # Get the previous tag
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
@@ -52,7 +60,6 @@ jobs:
           fi
 
           # Build prompt for Claude
-          RELEASE_LINK="[$TAG_NAME](https://github.com/deemkeen/stegodon/releases/tag/$TAG_NAME)"
           read -r -d '' PROMPT << PROMPT_EOF || true
           You are writing a release announcement for Stegodon, an SSH-first fediverse microblogging server written in Go.
 
@@ -73,46 +80,75 @@ jobs:
           Respond with ONLY the post text, nothing else.
           PROMPT_EOF
 
-          # Call Claude API
-          RESPONSE=$(curl -s https://api.anthropic.com/v1/messages \
-            -H "Content-Type: application/json" \
-            -H "x-api-key: $ANTHROPIC_API_KEY" \
-            -H "anthropic-version: 2023-06-01" \
-            -d "$(jq -n \
-              --arg prompt "$PROMPT" \
-              '{
-                model: "claude-sonnet-4-20250514",
-                max_tokens: 300,
-                messages: [{role: "user", content: $prompt}]
-              }')")
+          MESSAGE=""
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::ANTHROPIC_API_KEY is not set, using fallback message"
+          else
+            # Messages API. Notes:
+            # - claude-sonnet-5-5 thinks adaptively by default; low effort keeps a short post cheap,
+            #   and max_tokens leaves room for thinking plus the text.
+            # - The response can start with a thinking block, so collect only the text blocks
+            #   instead of reading .content[0].text.
+            # - fallbacks: "default" lets the API re-serve a classifier refusal on a fallback model.
+            BODY=$(jq -n --arg prompt "$PROMPT" '{
+              model: "claude-sonnet-5-5",
+              max_tokens: 2048,
+              output_config: {effort: "low"},
+              fallbacks: "default",
+              messages: [{role: "user", content: $prompt}]
+            }')
 
-          # Extract the message content
-          MESSAGE=$(echo "$RESPONSE" | jq -r '.content[0].text // empty')
+            HTTP_STATUS=$(curl -sS -o response.json -w '%{http_code}' \
+              --max-time 120 --retry 3 --retry-all-errors \
+              https://api.anthropic.com/v1/messages \
+              -H "content-type: application/json" \
+              -H "x-api-key: $ANTHROPIC_API_KEY" \
+              -H "anthropic-version: 2026-10-21" \
+              -H "anthropic-beta: server-side-fallback-2026-07-01" \
+              -d "$BODY") || HTTP_STATUS="curl-error"
 
-          # Fallback if API fails
-          if [ -z "$MESSAGE" ]; then
-            echo "Claude API failed, using fallback message"
-            MESSAGE="🦣 Stegodon [$TAG_NAME](https://github.com/deemkeen/stegodon/releases/tag/$TAG_NAME) released!"
+            if [ "$HTTP_STATUS" = "200" ]; then
+              STOP_REASON=$(jq -r '.stop_reason // empty' response.json)
+              if [ "$STOP_REASON" = "end_turn" ]; then
+                MESSAGE=$(jq -r '[.content[] | select(.type == "text") | .text] | join("")' response.json)
+              else
+                echo "::warning::Claude stopped with stop_reason=$STOP_REASON, using fallback message"
+              fi
+            else
+              echo "::warning::Claude API request failed (HTTP $HTTP_STATUS): $(jq -r '.error.type + ": " + .error.message' response.json 2>/dev/null)"
+            fi
+            rm -f response.json
           fi
 
-          # Save for next step
-          echo "message<<EOF" >> $GITHUB_OUTPUT
-          echo "$MESSAGE" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          # Trim surrounding whitespace; fall back if empty
+          MESSAGE=$(printf '%s' "$MESSAGE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          if [ -z "$MESSAGE" ]; then
+            MESSAGE="$FALLBACK"
+          fi
+          printf 'Announcement:\n%s\n' "$MESSAGE"
+
+          # Save for next step (random delimiter so the text cannot end the block early)
+          DELIM="ANNOUNCEMENT_$(openssl rand -hex 16)"
+          {
+            echo "message<<$DELIM"
+            printf '%s\n' "$MESSAGE"
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Announce release on stegodon.social
         if: success()
         env:
           STEGODON_SSH_KEY: ${{ secrets.STEGODON_SSH_KEY }}
+          # Passed through the environment, never interpolated into the script:
+          # quotes or $(...) in the generated text must not be executed by the shell.
+          ANNOUNCEMENT: ${{ steps.generate-announcement.outputs.message }}
         run: |
           # Setup SSH key
           mkdir -p ~/.ssh
-          echo "$STEGODON_SSH_KEY" > ~/.ssh/stegodon_key
+          printf '%s\n' "$STEGODON_SSH_KEY" > ~/.ssh/stegodon_key
           chmod 600 ~/.ssh/stegodon_key
+          trap 'rm -f ~/.ssh/stegodon_key' EXIT
 
           # Post the generated announcement
-          echo '${{ steps.generate-announcement.outputs.message }}' | ssh -o StrictHostKeyChecking=no \
+          printf '%s\n' "$ANNOUNCEMENT" | ssh -o StrictHostKeyChecking=accept-new \
             -i ~/.ssh/stegodon_key -p 37331 stegodon.social post -
-
-          # Cleanup
-          rm -f ~/.ssh/stegodon_key
