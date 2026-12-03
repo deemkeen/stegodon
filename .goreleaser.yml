@@ -1,12 +1,7 @@
 # GoReleaser configuration for stegodon
 version: 2
 
-before:
-  hooks:
-    # Run tests before building
-    - go test ./...
-    # Update go mod
-    - go mod tidy
+# Tests, vet and the go.mod tidy check run in pr-test.yml before this job.
 
 builds:
   - id: stegodon
@@ -19,6 +14,8 @@ builds:
     goarch:
       - amd64
       - arm64
+    flags:
+      - -trimpath
     ldflags:
       - -s -w
 

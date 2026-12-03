@@ -329,6 +329,49 @@ For production deployment:
 6. Monitor logs and resource usage
 7. Consider using Docker Swarm or Kubernetes for high availability
 
+## Automatic Deployment
+
+`scripts/deploy-server.sh` updates a Docker Compose installation to a given release: it pulls the image, checks that it is the requested version, stops the container, backs up the database (last 3 backups kept), starts the new version and waits until it is healthy (up to 15 minutes, enough for long first-start migrations). If the container does not become healthy, it stops with the container logs and the path of the backup; it does not roll back on its own, because migrations may already have run.
+
+The compose service must use a moving tag such as `ghcr.io/deemkeen/stegodon:latest`.
+
+Run it by hand on the server:
+
+```bash
+./deploy-server.sh deploy 1.8.7
+```
+
+### From the GitHub release workflow
+
+If you release your own fork with `.github/workflows/release.yml`, its `deploy` job can call the script after each release:
+
+1. Copy the script next to (or anywhere on) the server and make it executable, e.g. `/opt/stegodon/deploy-server.sh`. If `docker-compose.yml` is not in the same directory, create `deploy.conf` next to the script:
+
+   ```bash
+   COMPOSE_DIR=/opt/stegodon/compose
+   # optional: SERVICE=stegodon BACKUP_DIR=... KEEP_BACKUPS=3 HEALTH_TIMEOUT=900
+   ```
+
+2. Create a key for the workflow and allow it to run only this script:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C github-deploy -f deploy_key
+   # on the server, in ~/.ssh/authorized_keys of a user that may run docker:
+   restrict,command="/opt/stegodon/deploy-server.sh" ssh-ed25519 AAAA... github-deploy
+   ```
+
+   `restrict` disables shells, port forwarding and PTYs; whatever the client asks for, only the script runs, and it accepts nothing but `deploy X.Y.Z`.
+
+3. In the GitHub repository settings add:
+   - secret `DEPLOY_SSH_KEY`: the private key (then delete the local copy)
+   - variable `DEPLOY_HOST`: the server's host name
+   - variable `DEPLOY_KNOWN_HOSTS`: output of `ssh-keyscan -t ed25519 <host>` (check the fingerprint against the server's)
+   - optional variables `DEPLOY_USER` (default `root`) and `DEPLOY_PORT` (default `22`)
+
+Without `DEPLOY_HOST` the job is skipped. It runs in the GitHub environment `production`, where you can add required reviewers to approve each deployment.
+
+The optional `announce` job posts the release from a stegodon account: set the variable `ANNOUNCE_HOST` (and `ANNOUNCE_PORT`, default `23232`) and the secret `STEGODON_SSH_KEY` with that account's SSH key. `ANTHROPIC_API_KEY` lets Claude write the post; without it a short default text is used.
+
 ## Example Production Setup
 
 Complete production setup with Caddy:

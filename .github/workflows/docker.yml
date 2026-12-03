@@ -1,18 +1,24 @@
 name: Docker Build and Push
 
+# Images of the main branch (tags "main" and "main-<sha>"). Release images
+# (version tags and "latest") are built by release.yml.
 on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: docker-main
+  cancel-in-progress: true
+
 jobs:
   test:
+    # Release commits are tested and built by release.yml on their tag
+    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') }}
     uses: ./.github/workflows/pr-test.yml
     permissions:
       contents: read
@@ -21,13 +27,25 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     name: Build Alpine-based image
-    # Skip branch build if this push also includes a tag (avoid duplicate builds)
-    if: ${{ !(github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')) }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Cross-compile Linux binaries
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+              go build -trimpath -ldflags="-s -w" -o "dist/docker/stegodon-linux-$arch" .
+          done
+
+      # Only the small runtime stage (apk add) runs emulated for arm64
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -46,30 +64,20 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
-            # Branch name (e.g., main)
             type=ref,event=branch
-            # PR number
-            type=ref,event=pr
-            # Git short SHA (only for branch pushes)
-            type=sha,prefix={{branch}}-,enable=${{ github.ref_type == 'branch' }}
-            # Semantic version tags (v1.2.3 -> 1.2.3, 1.2, 1)
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            # Latest tag on main branch or version releases
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+            type=sha,prefix={{branch}}-
 
       - name: Build and push Alpine image
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: ./Dockerfile
+          file: ./Dockerfile.release
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          build-args: |
-            BUILDKIT_INLINE_CACHE=1

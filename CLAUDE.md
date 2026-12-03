@@ -354,6 +354,10 @@ time.ParseInLocation("2006-01-02 15:04:05", "2026-01-21 01:30:04", time.Local) /
 
 **Symptoms of incorrect parsing**: `time.Since()` returns negative values (time in future), causing "just now" to display for old timestamps.
 
+## Releasing
+
+Run `scripts/release.sh X.Y.Z` on a clean, pushed `main`: it checks, bumps `util/version.txt`, commits `Release vX.Y.Z`, tags and pushes atomically. The tag runs `.github/workflows/release.yml` (tests once, then GoReleaser and the Docker image in parallel, then, if configured through repository variables, the deploy via `scripts/deploy-server.sh` (database backup, health wait) and the announcement; see DOCKER.md "Automatic Deployment"). `latest` only moves on releases; main pushes publish `main`/`main-<sha>`. CI images use `Dockerfile.release` with natively cross-compiled binaries; keep its runtime stage in sync with `Dockerfile`. See [specs/ops/distribution.md](specs/ops/distribution.md).
+
 ## Documentation
 
 - [DATABASE.md](DATABASE.md) - Schema and tables

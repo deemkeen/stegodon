@@ -29,6 +29,9 @@ jobs:
       - name: Download dependencies
         run: go mod download && go mod verify
 
+      - name: Check go.mod is tidy
+        run: go mod tidy -diff
+
       - name: Check formatting
         run: |
           UNFORMATTED=$(gofmt -l $(git ls-files '*.go'))
@@ -42,10 +45,24 @@ jobs:
         run: go vet ./...
 
       - name: Build
-        run: go build -v
+        run: go build
 
       - name: Run tests
-        run: go test -v ./...
+        run: go test ./...
+
+  race:
+    runs-on: ubuntu-latest
+    name: Tests with race detector
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: true
 
       - name: Run tests with race detector
         run: go test -race -short ./...

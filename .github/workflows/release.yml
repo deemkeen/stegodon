@@ -1,22 +1,50 @@
 name: Release
 
+# Release flow: scripts/release.sh bumps util/version.txt, commits
+# "Release vX.Y.Z", tags it and pushes both at once. This workflow then tests
+# the tag once, builds binaries and the Docker image in parallel and then,
+# if configured through repository variables, deploys the image to a server
+# (DEPLOY_*) and announces the release from a stegodon account (ANNOUNCE_*).
+
 on:
   push:
     tags:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    name: Tag matches version.txt
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compare tag and util/version.txt
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          FILE="$(tr -d '[:space:]' < util/version.txt)"
+          if [ "$TAG" != "$FILE" ]; then
+            echo "::error::Tag v$TAG does not match util/version.txt ($FILE)"
+            exit 1
+          fi
+
   test:
     uses: ./.github/workflows/pr-test.yml
     permissions:
       contents: read
 
-  release:
-    needs: test
+  binaries:
+    needs: [verify-version, test]
     runs-on: ubuntu-latest
+    name: GitHub release (GoReleaser)
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -39,14 +67,136 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  docker:
+    needs: [verify-version, test]
+    runs-on: ubuntu-latest
+    name: Docker image
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Cross-compile Linux binaries
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+              go build -trimpath -ldflags="-s -w" -o "dist/docker/stegodon-linux-$arch" .
+          done
+
+      # Only the small runtime stage (apk add) runs emulated for arm64
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          tags: |
+            # v1.2.3 -> 1.2.3, 1.2, 1
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            # latest always points to the newest release
+            type=raw,value=latest
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: [binaries, docker]
+    # Optional: runs when the repository variable DEPLOY_HOST is set.
+    # Setup: DOCKER.md, "Automatic deployment".
+    if: ${{ vars.DEPLOY_HOST != '' }}
+    runs-on: ubuntu-latest
+    name: Deploy
+    # Required reviewers or a wait timer can be added to this environment in
+    # the repository settings to approve deployments by hand.
+    environment: production
+    concurrency:
+      group: deploy-production
+    # The first start after an upgrade may run long migrations
+    timeout-minutes: 25
+
+    steps:
+      - name: Deploy to ${{ vars.DEPLOY_HOST }}
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || 'root' }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          # Output of "ssh-keyscan -t ed25519 <host>", pinned instead of trusted on first use
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_KNOWN_HOSTS" ]; then
+            echo "::error::DEPLOY_HOST is set, but the secret DEPLOY_SSH_KEY or the variable DEPLOY_KNOWN_HOSTS is missing"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          trap 'rm -f ~/.ssh/deploy_key' EXIT
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/deploy_known_hosts
+
+          # On the server the key is bound to scripts/deploy-server.sh, which
+          # only accepts "deploy X.Y.Z".
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -p "$DEPLOY_PORT" \
+            -o UserKnownHostsFile=~/.ssh/deploy_known_hosts -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+            "$DEPLOY_USER@$DEPLOY_HOST" "deploy ${GITHUB_REF_NAME#v}"
+
+  announce:
+    # Optional: posts the release from a stegodon account when the repository
+    # variable ANNOUNCE_HOST is set. It waits for the deploy (when there is
+    # one), so the post goes out through the new version.
+    needs: [binaries, docker, deploy]
+    if: ${{ !cancelled() && !failure() && vars.ANNOUNCE_HOST != '' }}
+    runs-on: ubuntu-latest
+    name: Announce release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Generate release announcement with Claude
-        if: success()
         id: generate-announcement
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           TAG_NAME="${GITHUB_REF#refs/tags/}"
-          RELEASE_LINK="[$TAG_NAME](https://github.com/deemkeen/stegodon/releases/tag/$TAG_NAME)"
+          RELEASE_LINK="[$TAG_NAME]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG_NAME)"
           FALLBACK="🦣 Stegodon $RELEASE_LINK released!"
 
           # Get the previous tag
@@ -135,10 +285,11 @@ jobs:
             echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Announce release on stegodon.social
-        if: success()
+      - name: Announce release on ${{ vars.ANNOUNCE_HOST }}
         env:
           STEGODON_SSH_KEY: ${{ secrets.STEGODON_SSH_KEY }}
+          ANNOUNCE_HOST: ${{ vars.ANNOUNCE_HOST }}
+          ANNOUNCE_PORT: ${{ vars.ANNOUNCE_PORT || '23232' }}
           # Passed through the environment, never interpolated into the script:
           # quotes or $(...) in the generated text must not be executed by the shell.
           ANNOUNCEMENT: ${{ steps.generate-announcement.outputs.message }}
@@ -151,4 +302,4 @@ jobs:
 
           # Post the generated announcement
           printf '%s\n' "$ANNOUNCEMENT" | ssh -o StrictHostKeyChecking=accept-new \
-            -i ~/.ssh/stegodon_key -p 37331 stegodon.social post -
+            -i ~/.ssh/stegodon_key -p "$ANNOUNCE_PORT" "$ANNOUNCE_HOST" post -

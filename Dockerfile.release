@@ -1,0 +1,45 @@
+# Image for CI (release.yml, docker.yml). The workflow cross-compiles the Go
+# binaries natively (dist/docker/stegodon-linux-<arch>), so multi-arch images
+# need no slow compile under QEMU emulation.
+#
+# Keep this in sync with the final stage of Dockerfile, which builds from
+# source and is used for local builds (docker build ., docker-compose build).
+FROM alpine:3.24
+
+# Install runtime dependencies
+RUN apk add --no-cache ca-certificates wget ncurses-terminfo-base
+
+# Create non-root user
+RUN addgroup -g 1000 stegodon && \
+    adduser -D -u 1000 -G stegodon stegodon
+
+# Set working directory
+WORKDIR /home/stegodon
+
+# Copy the binary cross-compiled by the workflow for this platform
+ARG TARGETARCH
+COPY dist/docker/stegodon-linux-${TARGETARCH} /usr/local/bin/stegodon
+
+# Create data directory
+RUN mkdir -p /home/stegodon/.config/stegodon && \
+    chown -R stegodon:stegodon /home/stegodon
+
+# Switch to non-root user
+USER stegodon
+
+# Expose ports
+EXPOSE 23232 9999
+
+# Set default environment variables
+ENV STEGODON_HOST=0.0.0.0 \
+    STEGODON_SSHPORT=23232 \
+    STEGODON_HTTPPORT=9999 \
+    STEGODON_MAX_CHARS=150 \
+    TERM=xterm-256color
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
+    CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
+
+# Run stegodon
+CMD ["stegodon"]

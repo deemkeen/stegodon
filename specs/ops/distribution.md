@@ -266,7 +266,28 @@ Single binary per platform:
 
 ### Docker
 
-Pre-built images at `ghcr.io/deemkeen/stegodon:latest`.
+Pre-built images at `ghcr.io/deemkeen/stegodon`:
+- `latest`, `X.Y.Z`, `X.Y`, `X`: releases (built by `release.yml` from a `vX.Y.Z` tag)
+- `main`, `main-<sha>`: the main branch (built by `docker.yml`)
+
+CI cross-compiles the Linux binaries natively and builds the images from `Dockerfile.release`, so arm64 images need no Go compile under QEMU. `Dockerfile` builds from source for local builds; keep both runtime stages in sync.
+
+## Releasing
+
+```bash
+scripts/release.sh 1.8.7      # add --dry-run to only run the checks
+```
+
+The script must run on a clean `main` that matches `origin/main`. It runs gofmt, `go mod tidy -diff`, vet and the tests, shows the commits since the last tag, and after confirmation writes `util/version.txt`, commits `Release v1.8.7`, creates an annotated tag and pushes both with `git push --atomic`.
+
+The tag starts `release.yml`:
+1. `verify-version` (tag = `util/version.txt`) and the test suite (`pr-test.yml`) run in parallel.
+2. GoReleaser (GitHub release with binaries) and the Docker image run in parallel.
+3. Optional, configured through repository variables (see DOCKER.md, "Automatic Deployment"):
+   - `deploy` (when `DEPLOY_HOST` is set): connects with the `DEPLOY_SSH_KEY` secret and runs `deploy X.Y.Z`. On the server that key is bound to `scripts/deploy-server.sh` via `restrict,command=` in `authorized_keys`. The script pulls the image, checks its version label, stops the container, backs up the database, starts the new version and waits for it to become healthy. The job runs in the GitHub environment `production`.
+   - `announce` (when `ANNOUNCE_HOST` is set): posts a release note, written by Claude if `ANTHROPIC_API_KEY` is set, from the stegodon account of `STEGODON_SSH_KEY`. It runs after a successful deploy.
+
+`docker.yml` skips commits starting with `Release v`, so a release builds the image once.
 
 ### Source Build
 
