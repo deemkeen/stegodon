@@ -1,9 +1,12 @@
 package db
 
 import (
+	"database/sql"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunMigrations_RecordsDataMigrations(t *testing.T) {
@@ -94,5 +97,40 @@ func TestDeleteAccount_ReservesUsername(t *testing.T) {
 	// Other names still work
 	if err := d.UpdateLoginById("dave", "Dave", "", newID); err != nil {
 		t.Fatalf("unexpected error for free username: %v", err)
+	}
+}
+
+// Startup migrations must not be bound by the short transaction timeout: on a
+// large database the data migrations take longer, and the timeout used to roll
+// back the whole schema transaction (new tables included).
+func TestRunMigrations_NotBoundByTransactionTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeout.db")
+	sqlDB, err := sql.Open("sqlite", buildDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+	d := &DB{db: sqlDB}
+	if err := d.CreateDB(); err != nil {
+		t.Fatal(err)
+	}
+
+	saved := transactionTimeout
+	transactionTimeout = time.Nanosecond
+	t.Cleanup(func() { transactionTimeout = saved })
+
+	if err := d.RunMigrations(); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	applied, err := d.AppliedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(applied, migrationForeignKeyOrphans) {
+		t.Errorf("migrations not recorded: %v", applied)
+	}
+	var n int
+	if err := d.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'deleted_usernames'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("deleted_usernames table missing (n=%d, err=%v)", n, err)
 	}
 }

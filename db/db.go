@@ -688,7 +688,8 @@ func GetDB() *DB {
 
 // CreateDB creates the database.
 func (db *DB) CreateDB() error {
-	return db.wrapTransaction(func(tx *sql.Tx) error {
+	// Startup schema step: no short timeout (see RunMigrations)
+	return db.longTransaction(func(tx *sql.Tx) error {
 		err := db.createUserTable(tx)
 		if err != nil {
 			return err
@@ -825,8 +826,12 @@ func (db *DB) updateLoginUserById(tx *sql.Tx, username string, displayName strin
 }
 
 // wrapTransaction runs the given function within a transaction.
+// transactionTimeout bounds the short transactions of wrapTransaction. Startup
+// migrations can take much longer on a large database and use longTransaction.
+var transactionTimeout = 5 * time.Second
+
 func (db *DB) wrapTransaction(f func(tx *sql.Tx) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
+	ctx, cancel := context.WithTimeout(context.Background(), transactionTimeout)
 	defer cancel()
 	tx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -286,9 +286,11 @@ const (
 	`
 )
 
-// RunMigrations executes all database migrations
+// RunMigrations executes all database migrations. It must not use
+// wrapTransaction: its timeout rolled back the whole migration (including new
+// tables) when the data migrations took longer on a large database.
 func (db *DB) RunMigrations() error {
-	return db.wrapTransaction(func(tx *sql.Tx) error {
+	return db.longTransaction(func(tx *sql.Tx) error {
 		// Create new tables
 		if err := db.createTableIfNotExists(tx, sqlCreateFollowsTable, "follows"); err != nil {
 			return err
