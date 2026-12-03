@@ -45,11 +45,32 @@ type DeleteNoteMsg struct {
 	NoteId uuid.UUID
 }
 
+// ViewID names the view an ActivateViewMsg or DeactivateViewMsg is meant for.
+// Views load data (and start refresh tickers) when activated, so a message
+// should only wake the view that actually becomes visible.
+type ViewID int
+
+const (
+	// ViewAll addresses every view (the zero value, used by tests).
+	ViewAll ViewID = iota
+	ViewHome
+	ViewMyPosts
+	ViewGlobal
+	ViewNotifications
+	ViewThread
+)
+
 // ActivateViewMsg is sent when a view becomes active (visible)
-type ActivateViewMsg struct{}
+type ActivateViewMsg struct{ View ViewID }
+
+// For reports whether the message addresses view v.
+func (m ActivateViewMsg) For(v ViewID) bool { return m.View == ViewAll || m.View == v }
 
 // DeactivateViewMsg is sent when a view becomes inactive (hidden)
-type DeactivateViewMsg struct{}
+type DeactivateViewMsg struct{ View ViewID }
+
+// For reports whether the message addresses view v.
+func (m DeactivateViewMsg) For(v ViewID) bool { return m.View == ViewAll || m.View == v }
 
 // ActivateAccountSettingsMsg is sent specifically to accountsettings when it becomes visible
 // This avoids conflicts with the generic ActivateViewMsg used by timeline views

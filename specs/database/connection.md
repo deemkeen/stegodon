@@ -9,7 +9,7 @@ This document specifies the database connection setup, WAL mode configuration, a
 Stegodon uses SQLite with:
 - **modernc.org/sqlite**: Pure Go SQLite implementation (no CGO)
 - **WAL/WAL2 mode**: Concurrent read/write access
-- **Connection pooling**: Up to 25 concurrent connections
+- **Connection pooling**: Up to 8 concurrent connections (4 idle)
 - **Singleton pattern**: Single shared database instance
 
 ---
@@ -75,15 +75,17 @@ Path resolution order:
 ## Connection Pool Configuration
 
 ```go
-db.SetMaxOpenConns(25)      // Maximum open connections
-db.SetMaxIdleConns(5)       // Maximum idle connections
-db.SetConnMaxLifetime(time.Hour)  // Connection lifetime
+const maxOpenConns = 8
+
+db.SetMaxOpenConns(maxOpenConns) // Maximum open connections
+db.SetMaxIdleConns(4)            // Maximum idle connections
+db.SetConnMaxLifetime(time.Hour) // Connection lifetime
 ```
 
 | Setting | Value | Purpose |
 |---------|-------|---------|
-| `MaxOpenConns` | 25 | Limits concurrent database access |
-| `MaxIdleConns` | 5 | Keeps warm connections ready |
+| `MaxOpenConns` | 8 | Limits concurrent database access. SQLite runs one writer at a time and timeline reads take milliseconds, so a few connections serve many SSH sessions |
+| `MaxIdleConns` | 4 | Keeps warm connections ready |
 | `ConnMaxLifetime` | 1 hour | Prevents stale connections |
 
 ---
@@ -117,23 +119,34 @@ If WAL2 fails, falls back to standard WAL mode.
 
 ## Optimization PRAGMAs
 
+Per-connection PRAGMAs are passed in the DSN (`_pragma=...`, see `buildDSN`), so the driver applies them to every pooled connection, not only the first:
+
 ```go
-db.Exec("PRAGMA synchronous = NORMAL")      // Reduces fsync calls
-db.Exec("PRAGMA cache_size = -64000")       // 64MB cache per connection
-db.Exec("PRAGMA temp_store = MEMORY")       // Store temp tables in RAM
-db.Exec("PRAGMA busy_timeout = 5000")       // Wait up to 5s for locks
-db.Exec("PRAGMA foreign_keys = ON")         // Enable FK constraints
-db.Exec("PRAGMA auto_vacuum = INCREMENTAL") // Better performance than FULL
+var connectionPragmas = []string{
+    "busy_timeout(5000)",   // Wait up to 5s for locks
+    "foreign_keys(1)",      // Enforce FK constraints
+    "synchronous(NORMAL)",  // Reduces fsync calls (safe with WAL)
+    "temp_store(MEMORY)",   // Store temp tables in RAM
+    "cache_size(-16000)",   // 16MB page cache per connection
+    "mmap_size(268435456)", // Read up to 256MB of the file through mmap
+}
+
+db.Exec("PRAGMA auto_vacuum = INCREMENTAL") // Database-level setting
 ```
 
 | PRAGMA | Value | Description |
 |--------|-------|-------------|
 | `synchronous` | NORMAL | Balances durability and performance |
-| `cache_size` | -64000 | 64MB page cache (negative = KB) |
+| `cache_size` | -16000 | 16MB page cache per connection (negative = KB) |
+| `mmap_size` | 268435456 | 256MB memory map, shared by all connections through the OS page cache |
 | `temp_store` | MEMORY | Temp tables in RAM |
 | `busy_timeout` | 5000 | 5 second lock wait |
 | `foreign_keys` | ON | Enforce foreign key constraints |
 | `auto_vacuum` | INCREMENTAL | Gradual space reclamation |
+
+The page cache is kept small because pages beyond it come from the shared memory map; a 64MB cache per connection could grow past the RAM of a small server.
+
+`auto_vacuum = INCREMENTAL` only takes effect on a new database or after a full `VACUUM`. Existing databases are converted once by the data migration `0012_incremental_vacuum` (`EnableIncrementalVacuum`, called from `app.Initialize`), which needs free disk space about the size of the database and blocks while it runs. Afterwards the retention cleanup releases freed pages with `PRAGMA incremental_vacuum` (`ReclaimFreePages` in `db/retention.go`).
 
 ---
 
@@ -201,8 +214,8 @@ func GetDB() *DB {
         }
 
         // 3. Configure connection pool
-        db.SetMaxOpenConns(25)
-        db.SetMaxIdleConns(5)
+        db.SetMaxOpenConns(maxOpenConns) // 8
+        db.SetMaxIdleConns(4)
         db.SetConnMaxLifetime(time.Hour)
 
         // 4. Enable WAL mode
@@ -323,7 +336,7 @@ Ensures atomicity and handles busy retries.
 | **Concurrent Reads** | Unlimited with WAL |
 | **Concurrent Writes** | Serialized (one at a time) |
 | **Lock Wait** | Up to 5 seconds (`busy_timeout`) |
-| **Page Cache** | 64MB per connection |
+| **Page Cache** | 16MB per connection, plus a shared 256MB memory map |
 | **Checkpoint** | Automatic (WAL mode) |
 
 ---
@@ -335,7 +348,7 @@ Database operations log to standard output:
 ```
 Using database at: /Users/user/.config/stegodon/database.db
 Database journal mode: wal2
-Database initialized with connection pooling (max 25 connections)
+Database initialized with connection pooling max_connections=8
 Table follows created or already exists
 Extended existing tables with new columns
 ```
@@ -344,6 +357,7 @@ Extended existing tables with new columns
 
 ## Source Files
 
-- `db/db.go` - GetDB(), wrapTransaction(), CreateDB()
+- `db/db.go` - GetDB(), connectionPragmas, wrapTransaction(), CreateDB()
+- `db/retention.go` - ReclaimFreePages(), enableIncrementalVacuum()
 - `db/migrations.go` - RunMigrations()
 - `util/config.go` - ResolveFilePath()

@@ -62,7 +62,7 @@ ENV STEGODON_HOST=0.0.0.0 \
     STEGODON_SSHPORT=23232 \
     STEGODON_HTTPPORT=9999 \
     TERM=xterm-256color
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
     CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 CMD ["stegodon"]
 ```
@@ -162,6 +162,16 @@ environment:
   - STEGODON_MAX_CHARS=200  # Maximum characters per note (1-300, default: 150)
 ```
 
+### Retention Configuration
+
+```yaml
+environment:
+  - STEGODON_RELAY_RETENTION_DAYS=30    # Delete relay posts nobody interacted with after N days (0 = keep forever)
+  - STEGODON_ACTIVITY_RETENTION_DAYS=7  # Delete processed remote log activities after N days (0 = keep forever)
+```
+
+The first start after upgrading rewrites the database once with a full `VACUUM` (migration `0012_incremental_vacuum`). The volume needs free space of about the size of `database.db`; startup blocks until the rewrite finishes, which can take minutes on large databases; the health check's 10-minute start period covers it.
+
 ---
 
 ## TrueColor Rendering
@@ -228,7 +238,7 @@ docker run --rm \
 ### Configuration
 
 ```dockerfile
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
     CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 ```
 

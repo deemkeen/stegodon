@@ -242,3 +242,45 @@ func TestAppConfigStruct(t *testing.T) {
 		t.Error("Expected WithAp to be true")
 	}
 }
+
+func TestReadConfRetention(t *testing.T) {
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile("config.yaml", []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer os.Remove("config.yaml")
+
+	// An existing config file without the new keys gets the defaults
+	write("conf:\n  host: 127.0.0.1\n")
+	c, err := ReadConf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Conf.RelayRetentionDays != DefaultRelayRetentionDays || c.Conf.ActivityRetentionDays != DefaultActivityRetentionDays {
+		t.Errorf("defaults not applied: %d/%d", c.Conf.RelayRetentionDays, c.Conf.ActivityRetentionDays)
+	}
+
+	// 0 in the file disables, the environment wins over the file
+	write("conf:\n  relayRetentionDays: 0\n  activityRetentionDays: 14\n")
+	t.Setenv("STEGODON_ACTIVITY_RETENTION_DAYS", "3")
+	c, err = ReadConf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Conf.RelayRetentionDays != 0 || c.Conf.ActivityRetentionDays != 3 {
+		t.Errorf("got %d/%d, want 0/3", c.Conf.RelayRetentionDays, c.Conf.ActivityRetentionDays)
+	}
+
+	// Invalid and negative values
+	t.Setenv("STEGODON_RELAY_RETENTION_DAYS", "-5")
+	t.Setenv("STEGODON_ACTIVITY_RETENTION_DAYS", "abc")
+	c, err = ReadConf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Conf.RelayRetentionDays != 0 || c.Conf.ActivityRetentionDays != 14 {
+		t.Errorf("got %d/%d, want 0/14", c.Conf.RelayRetentionDays, c.Conf.ActivityRetentionDays)
+	}
+}

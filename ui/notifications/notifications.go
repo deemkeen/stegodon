@@ -165,12 +165,18 @@ func (m Model) Init() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case common.ActivateViewMsg:
+		if !msg.For(common.ViewNotifications) {
+			return m, nil
+		}
 		// Notifications model is always active for badge updates
 		// Just load data when view becomes focused
 		m.isActive = true
 		return m, loadNotifications(m.AccountId)
 
 	case common.DeactivateViewMsg:
+		if !msg.For(common.ViewNotifications) {
+			return m, nil
+		}
 		// Don't actually deactivate - keep refreshing for badge
 		// Just mark as not actively viewing
 		m.isActive = false
@@ -194,7 +200,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case refreshTickMsg:
-		// Always refresh to keep badge count updated
+		// Always refresh to keep badge count updated. The tick is consumed, so
+		// notificationsLoadedMsg schedules the next one (the chain used to stop
+		// after the first refresh).
+		m.tickerRunning = false
 		return m, loadNotifications(m.AccountId)
 
 	case clearStatusMsg:

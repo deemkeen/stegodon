@@ -187,6 +187,13 @@ func setupTestDB(t *testing.T) *DB {
 		created_at TEXT
 	)`)
 
+	// Indexes the timeline queries pin with INDEXED BY
+	for _, idx := range timelineIndexes {
+		if _, err := db.db.Exec(idx.sql); err != nil {
+			t.Fatalf("Failed to create %s: %v", idx.name, err)
+		}
+	}
+
 	return db
 }
 

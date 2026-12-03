@@ -82,6 +82,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case common.ActivateViewMsg:
+		if !msg.For(common.ViewMyPosts) {
+			return m, nil
+		}
 		// View is becoming active (user navigated here)
 		// Reset scroll position to top when switching to this view
 		m.Selected = 0

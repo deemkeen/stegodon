@@ -76,6 +76,41 @@ type App struct {
 	httpServer         *http.Server
 	done               chan os.Signal
 	stopDeliveryWorker func() // Stop function for ActivityPub delivery worker
+	stopRetention      func() // Stop function for the retention worker
+}
+
+// retentionInterval is how often old relay posts and log activities are purged.
+const retentionInterval = 6 * time.Hour
+
+func (a *App) retentionPolicy() db.RetentionPolicy {
+	return db.RetentionPolicy{
+		RelayDays:       a.config.Conf.RelayRetentionDays,
+		ActivityLogDays: a.config.Conf.ActivityRetentionDays,
+	}
+}
+
+// startRetentionWorker purges expired activities every retentionInterval until
+// the returned function is called.
+func startRetentionWorker(policy db.RetentionPolicy, interval time.Duration) func() {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				db.GetDB().RunRetention(policy)
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
 }
 
 // New creates a new App instance with the given configuration
@@ -89,7 +124,15 @@ func New(conf *util.AppConfig) (*App, error) {
 // Initialize sets up the database, runs migrations, and initializes servers
 func (a *App) Initialize() error {
 	// Bring the database schema up to date (data migrations run only once)
-	db.GetDB().RunStartupMigrations()
+	database := db.GetDB()
+	database.RunStartupMigrations()
+
+	// Remove expired relay posts and log activities before serving, then make
+	// sure the freed space can be returned to the file system.
+	policy := a.retentionPolicy()
+	slog.Info("Retention policy", "relay_days", policy.RelayDays, "activity_log_days", policy.ActivityLogDays)
+	database.RunRetention(policy)
+	database.EnableIncrementalVacuum()
 
 	// Initialize SSH server
 	sshKeyPath := util.ResolveFilePathWithSubdir(".ssh", "stegodonhostkey")
@@ -132,6 +175,10 @@ func (a *App) Start() error {
 		a.stopDeliveryWorker = activitypub.StartDeliveryWorker(a.config)
 	}
 
+	if policy := a.retentionPolicy(); policy.Enabled() {
+		a.stopRetention = startRetentionWorker(policy, retentionInterval)
+	}
+
 	// Setup signal handling
 	signal.Notify(a.done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 
@@ -171,6 +218,10 @@ func (a *App) Shutdown() error {
 	if a.stopDeliveryWorker != nil {
 		slog.Info("Stopping ActivityPub delivery worker")
 		a.stopDeliveryWorker()
+	}
+
+	if a.stopRetention != nil {
+		a.stopRetention()
 	}
 
 	// Shutdown HTTP server (stop accepting new requests)

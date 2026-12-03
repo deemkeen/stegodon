@@ -47,6 +47,8 @@ Environment variables:
 - `STEGODON_SHOW_GLOBAL` - Show global timeline in TUI and web (default: false)
 - `STEGODON_SHOW_TOS` - Show terms of service acceptance screen (default: false)
 - `STEGODON_IDLE_TIMEOUT` - SSH session idle timeout in minutes (default: 30)
+- `STEGODON_RELAY_RETENTION_DAYS` - Delete relay posts nobody interacted with after N days (default: 30; 0 = keep forever)
+- `STEGODON_ACTIVITY_RETENTION_DAYS` - Delete processed remote log activities (Delete, Undo, Update, Like, Announce, ...) after N days (default: 7; 0 = keep forever)
 - `STEGODON_TRUSTED_PROXIES` - Comma-separated reverse proxy IPs/CIDRs trusted for X-Forwarded-For (default: loopback + private networks; `none` = trust no proxy)
 - `STEGODON_ALLOW_PRIVATE_NETWORKS` - Disable the SSRF guard for outbound requests, development only (default: false)
 - `STEGODON_LOG_FORMAT` - `text` or `json` (default: text)
@@ -66,9 +68,9 @@ File locations:
 The application uses a structured lifecycle pattern in `app/app.go`:
 - `App` struct encapsulates config, SSH server, and HTTP server
 - `New()` creates the app instance
-- `Initialize()` runs migrations and sets up servers
-- `Start()` starts servers and blocks until shutdown signal
-- `Shutdown()` gracefully stops HTTP then SSH with 30s timeout
+- `Initialize()` runs migrations, a first retention cleanup, the one-time switch to incremental vacuum, and sets up servers
+- `Start()` starts servers and the retention worker (every 6 hours), then blocks until shutdown signal
+- `Shutdown()` stops the delivery and retention workers, then gracefully stops HTTP then SSH with 30s timeout
 
 ### Dual Server Model
 
@@ -104,7 +106,7 @@ Built with [bubbletea v2](https://charm.land/bubbletea/v2) MVC pattern. Main orc
 
 ### Database Layer
 
-SQLite with WAL mode. Singleton pattern with connection pooling (max 25 connections).
+SQLite with WAL mode. Singleton pattern with connection pooling (max 8 open / 4 idle connections). Per-connection pragmas include `cache_size(-16000)` (16 MB page cache) and `mmap_size(268435456)` (256 MB memory map, shared through the OS page cache) and `journal_size_limit(67108864)` (WAL file truncated to 64 MB after checkpoints).
 
 **Core tables:** `accounts`, `notes`, `hashtags`, `note_hashtags`
 
@@ -114,9 +116,13 @@ SQLite with WAL mode. Singleton pattern with connection pooling (max 25 connecti
 
 **Bookkeeping:** `schema_migrations` (names of one-time data migrations already applied)
 
-**Full-text search tables:** `posts_fts` (FTS5 virtual table, content + author only), `posts_fts_lookup` (source_id → fts_rowid mapping with source_type and created_at)
+**Full-text search tables:** `posts_fts` (FTS5 virtual table, content + author only, `prefix='2 3'`; bm25 ranks only the newest 500 matches, one-letter tokens are ignored), `posts_fts_lookup` (source_id → fts_rowid mapping with source_type and created_at)
 
 **Denormalized counters:** `reply_count`, `like_count`, `boost_count` on notes and activities for performance.
+
+**Timeline queries:** each UNION branch of the home/global timeline is sorted and limited on its own and pins a time-ordered partial index with `INDEXED BY` (`timelineIndexes` in `db/migrations.go`: `idx_activities_timeline_top`, `idx_activities_relay_timeline`, `idx_boosts_remote_timeline`, `idx_boosts_local_timeline`). The partial index WHERE clauses must match the query filters word for word (`sqlTopLevelRemoteCreate`). Indexes in `obsoleteIndexes` are dropped on start.
+
+**Retention** (`db/retention.go`): relay posts nobody interacted with (not from followed accounts, not liked/boosted/replied to locally, no replies from outside the relay) are deleted after `relayRetentionDays` (default 30), remote log activities (everything except Create/Follow/Accept, never local rows) after `activityRetentionDays` (default 7); 0 disables either rule. Runs at startup and every 6 hours in batches of 500, also removing search index rows and fixing reply counts, then releases free pages with `PRAGMA incremental_vacuum`.
 
 ### ActivityPub Layer
 
@@ -145,7 +151,7 @@ stegodon/
 ├── activitypub/     # ActivityPub federation protocol
 ├── assets/          # Shared embedded assets (logo)
 ├── cli/             # Non-interactive SSH CLI commands
-├── db/              # Database layer (SQLite operations, migrations)
+├── db/              # Database layer (SQLite operations, migrations, retention)
 ├── domain/          # Domain models (Account, Note, Activity, Relay, etc.)
 ├── middleware/      # SSH middleware (auth, TUI handler)
 ├── ui/              # TUI components
@@ -182,6 +188,7 @@ stegodon/
 - Schema steps (`CREATE TABLE/INDEX IF NOT EXISTS`, `ADD COLUMN`) are idempotent and always run.
 - Data migrations (backfills, cleanups, seeding, key conversion) run once via `runOnce` / `runOnceTx` and are recorded by name in `schema_migrations`; a failed one is retried on the next start.
 - Add a new data migration with a new name constant (next number). Never rename or reuse a name.
+- `0012_incremental_vacuum` (run from `app.Initialize` via `EnableIncrementalVacuum`) switches the database to `auto_vacuum=INCREMENTAL` with a full `VACUUM` once: it blocks while running, needs free disk space about the size of the database and can take minutes on large databases.
 
 ### Outbound HTTP
 
@@ -193,26 +200,47 @@ Use `log/slog` with a constant message and key/value attributes (`slog.Warn("Sig
 
 ### Auto-Refresh View Pattern
 
-Timeline views that auto-refresh must track active state to prevent goroutine leaks:
+Timeline views that auto-refresh must track active state to prevent goroutine leaks. `ActivateViewMsg` / `DeactivateViewMsg` are targeted: they carry a `View common.ViewID` (`ViewHome`, `ViewMyPosts`, `ViewGlobal`, `ViewNotifications`, `ViewThread`; the zero value `ViewAll` addresses every view, used by tests), and each model ignores messages not meant for it via `msg.For(...)`. At login only home and notifications are activated; the global timeline loads when it is opened. A tick generation counter drops ticks left over from an earlier activation, so exactly one ticker chain runs per active view (see `ui/hometimeline/hometimeline.go`):
 
 ```go
 type Model struct {
-    isActive bool
+    isActive      bool
+    tickerRunning bool // a tick is pending or its load is in flight
+    tickGen       int  // bumped on (de)activation; older ticks are dropped
 }
+
+type refreshTickMsg struct{ gen int }
 
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     switch msg := msg.(type) {
     case common.ActivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = true
-        return m, tea.Batch(loadData(), tickRefresh())
+        m.tickGen++
+        m.tickerRunning = false
+        return m, loadData()
     case common.DeactivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = false
+        m.tickerRunning = false
+        m.tickGen++
         return m, nil
     case refreshTickMsg:
-        if m.isActive {
-            return m, tea.Batch(loadData(), tickRefresh())
+        if !m.isActive || msg.gen != m.tickGen {
+            return m, nil // stale tick or inactive: stop this chain
         }
-        return m, nil  // Stop ticker chain
+        m.tickerRunning = false
+        return m, loadData() // dataLoadedMsg schedules the next tick
+    case dataLoadedMsg:
+        if m.isActive && !m.tickerRunning {
+            m.tickerRunning = true
+            return m, tickRefresh(m.tickGen)
+        }
+        return m, nil
     }
 }
 ```

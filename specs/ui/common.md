@@ -320,12 +320,32 @@ const (
 ### View Lifecycle
 
 ```go
+// ViewID names the view an ActivateViewMsg or DeactivateViewMsg is meant for.
+type ViewID int
+
+const (
+    ViewAll ViewID = iota // addresses every view (zero value, used by tests)
+    ViewHome
+    ViewMyPosts
+    ViewGlobal
+    ViewNotifications
+    ViewThread
+)
+
 // ActivateViewMsg is sent when a view becomes active (visible)
-type ActivateViewMsg struct{}
+type ActivateViewMsg struct{ View ViewID }
+
+// For reports whether the message addresses view v.
+func (m ActivateViewMsg) For(v ViewID) bool { return m.View == ViewAll || m.View == v }
 
 // DeactivateViewMsg is sent when a view becomes inactive (hidden)
-type DeactivateViewMsg struct{}
+type DeactivateViewMsg struct{ View ViewID }
+
+// For reports whether the message addresses view v.
+func (m DeactivateViewMsg) For(v ViewID) bool { return m.View == ViewAll || m.View == v }
 ```
+
+Views load data (and start refresh tickers) when activated, so a message should only wake the view that actually becomes visible.
 
 ### Note Editing
 
@@ -513,24 +533,43 @@ Views with auto-refresh should track active state:
 
 ```go
 type Model struct {
-    isActive bool
+    isActive      bool
+    tickerRunning bool // a tick is pending or its load is in flight
+    tickGen       int  // bumped on (de)activation; older ticks are dropped
 }
 
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     switch msg := msg.(type) {
     case common.ActivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = true
-        return m, tea.Batch(loadData(), tickRefresh())
+        m.tickGen++
+        return m, loadData()
 
     case common.DeactivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = false
+        m.tickerRunning = false
+        m.tickGen++
         return m, nil  // Stop ticker chain
 
     case refreshTickMsg:
-        if m.isActive {
-            return m, tea.Batch(loadData(), tickRefresh())
+        if !m.isActive || msg.gen != m.tickGen {
+            return m, nil  // Inactive or stale tick: don't restart
         }
-        return m, nil  // Don't restart if inactive
+        m.tickerRunning = false
+        return m, loadData()
+
+    case dataLoadedMsg:
+        if m.isActive && !m.tickerRunning {
+            m.tickerRunning = true
+            return m, tickRefresh(m.tickGen)
+        }
+        return m, nil
     }
 }
 ```

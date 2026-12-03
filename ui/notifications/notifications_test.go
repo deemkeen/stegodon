@@ -632,3 +632,31 @@ type testError struct {
 func (e *testError) Error() string {
 	return e.msg
 }
+
+// The badge refresh used to stop after the first tick: the ticker flag stayed set.
+func TestRefreshChain_Continues(t *testing.T) {
+	m := InitialModel(uuid.New(), 100, 40)
+	m, _ = m.Update(common.ActivateViewMsg{View: common.ViewNotifications})
+	m, next := m.Update(notificationsLoadedMsg{})
+	if next == nil {
+		t.Fatal("first load should schedule a tick")
+	}
+	for round := range 3 {
+		var load tea.Cmd
+		m, load = m.Update(refreshTickMsg{})
+		if load == nil {
+			t.Fatalf("round %d: tick did not reload", round)
+		}
+		m, next = m.Update(notificationsLoadedMsg{})
+		if next == nil {
+			t.Fatalf("round %d: no next tick after refresh", round)
+		}
+	}
+}
+
+func TestActivation_IgnoresOtherViews(t *testing.T) {
+	m := InitialModel(uuid.New(), 100, 40)
+	if _, cmd := m.Update(common.ActivateViewMsg{View: common.ViewGlobal}); cmd != nil {
+		t.Error("notifications reacted to an activation for another view")
+	}
+}

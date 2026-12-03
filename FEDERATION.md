@@ -127,6 +127,10 @@ Access the relay panel from the admin menu:
 | `r` | Retry failed subscription |
 | `x` | Delete all relay content from timeline |
 
+### Relay Retention
+
+Relay posts nobody here interacted with are deleted after `STEGODON_RELAY_RETENTION_DAYS` (default 30, `0` = keep forever). Posts from followed accounts, posts liked, boosted or replied to locally, and posts with replies that arrived outside the relay are kept. Processed remote log activities (Delete, Undo, Update, Like, Announce, ...) are deleted after `STEGODON_ACTIVITY_RETENTION_DAYS` (default 7). The cleanup runs at startup and every 6 hours.
+
 ### Relay States
 
 - **pending** - Follow request sent, waiting for Accept

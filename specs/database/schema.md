@@ -236,9 +236,6 @@ CREATE TABLE IF NOT EXISTS activities (
 
 **Indexes:**
 ```sql
-CREATE INDEX IF NOT EXISTS idx_activities_uri ON activities(activity_uri);
-CREATE INDEX IF NOT EXISTS idx_activities_processed ON activities(processed);
-CREATE INDEX IF NOT EXISTS idx_activities_type ON activities(activity_type);
 CREATE INDEX IF NOT EXISTS idx_activities_created_at ON activities(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_activities_object_uri ON activities(object_uri);
 CREATE INDEX IF NOT EXISTS idx_activities_from_relay ON activities(from_relay);
@@ -248,9 +245,13 @@ CREATE INDEX IF NOT EXISTS idx_activities_relay_timeline ON activities(from_rela
     WHERE from_relay = 1 AND activity_type = 'Create' AND local = 0;
 CREATE INDEX IF NOT EXISTS idx_activities_remote_timeline ON activities(activity_type, local, actor_uri, created_at DESC)
     WHERE activity_type = 'Create' AND local = 0;
-CREATE INDEX IF NOT EXISTS idx_activities_global_timeline ON activities(activity_type, local, in_reply_to, created_at DESC)
-    WHERE activity_type = 'Create' AND local = 0;
+CREATE INDEX IF NOT EXISTS idx_activities_timeline_top ON activities(created_at DESC, actor_uri)
+    WHERE activity_type = 'Create' AND local = 0 AND COALESCE(in_reply_to, '') = '';
 ```
+
+`idx_activities_timeline_top` and `idx_activities_relay_timeline` are pinned with `INDEXED BY` in the home/global timeline queries (`timelineIndexes` in `db/migrations.go`); their WHERE clauses must match the query filters word for word (`sqlTopLevelRemoteCreate`). Lookups by `activity_uri` use the index of its UNIQUE constraint. The obsolete indexes `idx_activities_uri`, `idx_activities_processed`, `idx_activities_type` and `idx_activities_global_timeline` are dropped on start (`obsoleteIndexes`).
+
+Relay posts nobody interacted with and remote log activities (everything except `Create`, `Follow`, `Accept`; never local rows) are deleted by the retention cleanup in `db/retention.go` after `relayRetentionDays` (30) and `activityRetentionDays` (7) days.
 
 ---
 
@@ -317,6 +318,11 @@ CREATE TABLE IF NOT EXISTS boosts (
 ```sql
 CREATE INDEX IF NOT EXISTS idx_boosts_note_id ON boosts(note_id);
 CREATE INDEX IF NOT EXISTS idx_boosts_account_id ON boosts(account_id);
+-- Time-ordered boosts for the timelines (pinned with INDEXED BY)
+CREATE INDEX IF NOT EXISTS idx_boosts_remote_timeline ON boosts(created_at DESC)
+    WHERE remote_account_id IS NOT NULL AND remote_account_id != '' AND object_uri IS NOT NULL AND object_uri != '';
+CREATE INDEX IF NOT EXISTS idx_boosts_local_timeline ON boosts(created_at DESC)
+    WHERE COALESCE(remote_account_id, '') = '';
 ```
 
 ---
@@ -548,7 +554,8 @@ FTS5 virtual table for full-text search. Stores only the two searchable columns 
 CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
     content,
     author,
-    tokenize='unicode61'
+    tokenize='unicode61',
+    prefix='2 3'
 )
 ```
 
@@ -557,7 +564,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
 | `content` | TEXT | Post text content (tokenized for search) |
 | `author` | TEXT | Author handle, e.g. `@user` or `@user@domain` (tokenized) |
 
-The `unicode61` tokenizer splits on non-alphanumeric characters and handles Unicode normalization.
+The `unicode61` tokenizer splits on non-alphanumeric characters and handles Unicode normalization. `prefix='2 3'` stores prefix indexes for 2- and 3-character prefixes, so the prefix queries the search runs for every word (`"word"*`) do not scan the whole term list. One-letter words are dropped from queries (not indexed as prefixes). An existing table without the prefix option is rebuilt once on start (`addFTSPrefixIndex`), keeping its rowids so `posts_fts_lookup` stays valid.
+
+Search ranks only the newest 500 matches (`searchRankWindow`, by rowid) with bm25 and builds snippets only for the returned rows.
 
 ---
 
@@ -612,5 +621,6 @@ activities 1--* boosts        (activity receives boosts)
 ## Source Files
 
 - `db/db.go` - Core table definitions and CRUD operations
-- `db/migrations.go` - ActivityPub table definitions and migrations
+- `db/migrations.go` - ActivityPub table definitions, migrations, timeline indexes
+- `db/retention.go` - Retention cleanup of old relay posts and log activities
 - `domain/*.go` - Entity struct definitions

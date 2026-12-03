@@ -67,6 +67,7 @@ type Model struct {
 	Height      int
 	LocalDomain string
 	lastQuery   string
+	searching   bool // a search for lastQuery is running
 }
 
 // InitialModel creates a new search model
@@ -95,6 +96,7 @@ func (m *Model) Activate() {
 	m.Selected = 0
 	m.Offset = 0
 	m.lastQuery = ""
+	m.searching = false
 }
 
 // Deactivate disables the search overlay
@@ -103,6 +105,7 @@ func (m *Model) Deactivate() {
 	m.Input.Blur()
 	m.Results = nil
 	m.lastQuery = ""
+	m.searching = false
 }
 
 // Update handles messages for the search overlay
@@ -118,6 +121,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case searchResultsMsg:
 		// Only apply results if query still matches (prevents stale results)
 		if msg.query == m.lastQuery {
+			m.searching = false
 			m.Results = msg.results
 			m.Selected = 0
 			m.Offset = 0
@@ -175,12 +179,15 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if currentQuery != m.lastQuery {
 			m.lastQuery = currentQuery
 			if len(currentQuery) >= 2 {
+				// Pending until the results for this query arrive
+				m.searching = true
 				q := currentQuery
 				return m, tea.Tick(time.Millisecond*searchDebounceMs, func(t time.Time) tea.Msg {
 					return searchDebounceMsg{query: q}
 				})
 			}
 			// Clear results for short queries
+			m.searching = false
 			m.Results = nil
 			m.Selected = 0
 			m.Offset = 0
@@ -230,7 +237,11 @@ func (m Model) View() tea.View {
 	}
 
 	if len(m.Results) == 0 {
-		s.WriteString(noResultsStyle.Render("no results found"))
+		if m.searching {
+			s.WriteString(noResultsStyle.Render("searching..."))
+		} else {
+			s.WriteString(noResultsStyle.Render("no results found"))
+		}
 		return tea.NewView(s.String())
 	}
 

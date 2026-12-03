@@ -149,6 +149,10 @@ STEGODON_SHOW_GLOBAL=true         # Show global timeline (local + all federated 
 STEGODON_SHOW_TOS=true            # Show terms of service acceptance screen on login
 STEGODON_IDLE_TIMEOUT=60          # SSH session idle timeout in minutes (default: 30)
 
+# Storage retention (0 = keep forever)
+STEGODON_RELAY_RETENTION_DAYS=30     # Delete relay posts nobody here interacted with after N days (default: 30)
+STEGODON_ACTIVITY_RETENTION_DAYS=7   # Delete processed remote log activities (Delete, Undo, Like, ...) after N days (default: 7)
+
 # Security
 STEGODON_TRUSTED_PROXIES=10.0.0.5 # Reverse proxies allowed to set X-Forwarded-For (default: loopback + private networks, "none" = no proxy)
 STEGODON_ALLOW_PRIVATE_NETWORKS=true  # Development only: allow outbound requests to private/loopback addresses
@@ -169,6 +173,15 @@ When `STEGODON_SSH_ONLY=true`, the web UI is disabled but RSS feeds and Activity
 - Keeps RSS feeds and ActivityPub endpoints active
 - Useful when you want federation and RSS but no public web interface
 - TUI access via SSH remains fully functional
+
+**Storage retention:**
+
+Relay subscriptions fill the database quickly, so old content is cleaned up at startup and every 6 hours:
+- Relay posts older than `STEGODON_RELAY_RETENTION_DAYS` are deleted unless they are from an account you follow, were liked, boosted or replied to here, or have replies that arrived outside the relay
+- Remote log activities (Delete, Undo, Update, Like, Announce, ...) older than `STEGODON_ACTIVITY_RETENTION_DAYS` are deleted; posts (Create), follows and your own activities are never removed
+- The first start after upgrading rewrites the database once (`VACUUM`) so freed space can be returned to the disk later. This needs free disk space about the size of `database.db` and can take a few minutes on large databases
+
+The same settings can be set in `config.yaml` as `relayRetentionDays` and `activityRetentionDays`.
 
 **File locations:**
 - Config: `./config.yaml` -> `~/.config/stegodon/config.yaml` -> embedded defaults

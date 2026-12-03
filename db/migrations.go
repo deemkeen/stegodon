@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -65,9 +66,6 @@ const (
 	)`
 
 	sqlCreateActivitiesIndices = `
-		CREATE INDEX IF NOT EXISTS idx_activities_uri ON activities(activity_uri);
-		CREATE INDEX IF NOT EXISTS idx_activities_processed ON activities(processed);
-		CREATE INDEX IF NOT EXISTS idx_activities_type ON activities(activity_type);
 		CREATE INDEX IF NOT EXISTS idx_activities_created_at ON activities(created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_activities_object_uri ON activities(object_uri);
 		CREATE INDEX IF NOT EXISTS idx_activities_from_relay ON activities(from_relay);
@@ -802,6 +800,56 @@ func (db *DB) fixOrphanedUpdateActivities(tx *sql.Tx) error {
 	return nil
 }
 
+// timelineIndexes are the indexes the timeline queries pin with INDEXED BY.
+// Their WHERE clauses must match the filters in those queries word for word
+// (see sqlTopLevelRemoteCreate), otherwise SQLite cannot use the partial index.
+var timelineIndexes = []struct{ name, sql string }{
+	// Remote top-level posts (no replies) in time order; actor_uri is included so
+	// the join with remote_accounts/follows can be checked from the index alone.
+	{"idx_activities_timeline_top", `CREATE INDEX IF NOT EXISTS idx_activities_timeline_top
+		ON activities(created_at DESC, actor_uri)
+		WHERE activity_type = 'Create' AND local = 0 AND COALESCE(in_reply_to, '') = ''`},
+	// Relay posts in time order.
+	{"idx_activities_relay_timeline", `CREATE INDEX IF NOT EXISTS idx_activities_relay_timeline
+		ON activities(from_relay, activity_type, local, created_at DESC)
+		WHERE from_relay = 1 AND activity_type = 'Create' AND local = 0`},
+	// Boosts by remote accounts in time order.
+	{"idx_boosts_remote_timeline", `CREATE INDEX IF NOT EXISTS idx_boosts_remote_timeline
+		ON boosts(created_at DESC)
+		WHERE remote_account_id IS NOT NULL AND remote_account_id != '' AND object_uri IS NOT NULL AND object_uri != ''`},
+	// Boosts by local accounts in time order.
+	{"idx_boosts_local_timeline", `CREATE INDEX IF NOT EXISTS idx_boosts_local_timeline
+		ON boosts(created_at DESC)
+		WHERE COALESCE(remote_account_id, '') = ''`},
+}
+
+// obsoleteIndexes are dropped on start:
+//   - idx_activities_uri duplicates the UNIQUE index on activity_uri
+//   - idx_activities_processed and idx_activities_type are too unselective to help
+//   - idx_activities_global_timeline made the planner sort every remote post
+//     (the in_reply_to OR-condition defeats its ordering), replaced by
+//     idx_activities_timeline_top
+var obsoleteIndexes = []string{
+	"idx_activities_uri",
+	"idx_activities_processed",
+	"idx_activities_type",
+	"idx_activities_global_timeline",
+}
+
+// ensureTimelineIndexes creates the timeline indexes and drops obsolete ones.
+func (db *DB) ensureTimelineIndexes() {
+	for _, idx := range timelineIndexes {
+		if _, err := db.db.Exec(idx.sql); err != nil {
+			slog.Warn("Failed to create index", "index", idx.name, "error", err)
+		}
+	}
+	for _, name := range obsoleteIndexes {
+		if _, err := db.db.Exec(`DROP INDEX IF EXISTS ` + name); err != nil {
+			slog.Warn("Failed to drop index", "index", name, "error", err)
+		}
+	}
+}
+
 // MigratePerformanceIndexes adds performance-critical indexes that were missing
 // These indexes speed up threading queries and relay content filtering
 func (db *DB) MigratePerformanceIndexes() error {
@@ -867,13 +915,6 @@ func (db *DB) MigratePerformanceIndexes() error {
 	// These replace full-table scans + temp B-tree sorts with index-ordered access,
 	// allowing SQLite to use the index for both filtering AND ordering (+ early LIMIT termination).
 
-	// Relay posts: WHERE from_relay=1 AND activity_type='Create' AND local=0, ORDER BY created_at DESC
-	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_relay_timeline ON activities(from_relay, activity_type, local, created_at DESC)
-		WHERE from_relay = 1 AND activity_type = 'Create' AND local = 0`)
-	if err != nil {
-		slog.Warn("Failed to create index", "index", "idx_activities_relay_timeline", "error", err)
-	}
-
 	// Remote followed posts: WHERE activity_type='Create' AND local=0, JOIN on actor_uri, ORDER BY created_at DESC
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_remote_timeline ON activities(activity_type, local, actor_uri, created_at DESC)
 		WHERE activity_type = 'Create' AND local = 0`)
@@ -893,12 +934,9 @@ func (db *DB) MigratePerformanceIndexes() error {
 		slog.Warn("Failed to create index", "index", "idx_notes_user_created", "error", err)
 	}
 
-	// Global timeline: all remote Create activities excluding replies, ordered by time
-	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_global_timeline ON activities(activity_type, local, in_reply_to, created_at DESC)
-		WHERE activity_type = 'Create' AND local = 0`)
-	if err != nil {
-		slog.Warn("Failed to create index", "index", "idx_activities_global_timeline", "error", err)
-	}
+	// Time-ordered timeline indexes (pinned with INDEXED BY in the timeline
+	// queries) and removal of indexes that are redundant or mislead the planner.
+	db.ensureTimelineIndexes()
 
 	// Notes excluding replies ordered by time (used by global + local timelines)
 	_, err = db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_timeline ON notes(in_reply_to_uri, created_at DESC)`)
@@ -1135,6 +1173,66 @@ On federated services like Mastodon people now can follow you, when searching fo
 // The FTS5 table only stores content and author (the searchable columns).
 // Metadata (source_type, created_at) lives in the lookup table.
 // object_uri/object_url are loaded from notes/activities at query time.
+// sqlCreatePostsFTS creates the search index. prefix='2 3' keeps prefix
+// queries ("li"*, "lin"*), which the search runs for every word, from scanning
+// the whole term list.
+const sqlCreatePostsFTS = `CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
+		content,
+		author,
+		tokenize='unicode61',
+		prefix='2 3'
+	)`
+
+// addFTSPrefixIndex rebuilds a search index created without prefix indexes.
+// Rowids are kept, so posts_fts_lookup stays valid.
+// longTransaction runs f in a transaction without a deadline, for one-time
+// migrations that rewrite large tables.
+func (db *DB) longTransaction(f func(tx *sql.Tx) error) error {
+	tx, err := db.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := f(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) addFTSPrefixIndex() error {
+	var ddl string
+	if err := db.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'posts_fts'`).Scan(&ddl); err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "prefix") {
+		return nil
+	}
+	slog.Info("Adding prefix index to search index (one-time rebuild)")
+	start := time.Now()
+	// Not wrapTransaction: its 5s timeout is too short for a large index.
+	err := db.longTransaction(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS posts_fts_new`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(strings.Replace(sqlCreatePostsFTS, "posts_fts", "posts_fts_new", 1)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO posts_fts_new(rowid, content, author) SELECT rowid, content, author FROM posts_fts`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TABLE posts_fts`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`ALTER TABLE posts_fts_new RENAME TO posts_fts`)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	slog.Info("Search index rebuilt with prefix index", "duration", time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
 func (db *DB) MigrateFTS5Search() error {
 	slog.Info("Checking FTS5 search index")
 
@@ -1159,13 +1257,12 @@ func (db *DB) MigrateFTS5Search() error {
 	}
 
 	// Create the FTS5 virtual table (standalone, only searchable columns)
-	_, err = db.db.Exec(`CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
-		content,
-		author,
-		tokenize='unicode61'
-	)`)
+	_, err = db.db.Exec(sqlCreatePostsFTS)
 	if err != nil {
 		return fmt.Errorf("failed to create posts_fts table: %w", err)
+	}
+	if err := db.addFTSPrefixIndex(); err != nil {
+		slog.Warn("Failed to add prefix index to search index", "error", err)
 	}
 
 	// Lookup table maps source IDs to FTS rowids and stores metadata

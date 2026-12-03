@@ -6,6 +6,8 @@ conf:
   withAp: false # activitypub (experimental!)
   single: false # single-user mode (only one user can register)
   closed: false # closed registration (no new users can register)
+  relayRetentionDays: 30 # delete relay posts nobody interacted with after N days (0 = keep forever)
+  activityRetentionDays: 7 # delete processed remote log activities after N days (0 = keep forever)
 
 # Optional settings (environment variables override them):
 #  trustedProxies: ""            # reverse proxy IPs/CIDRs allowed to set X-Forwarded-For

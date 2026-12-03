@@ -259,6 +259,29 @@ const sqlSelectLocalTimelineNotesByFollows = `SELECT notes.id, accounts.username
 - Includes posts from accepted local follows
 - Limited result set
 
+### Home and Global Timelines
+
+`ReadHomeTimelinePosts` (two queries: posts without boosts, boosts) and `ReadGlobalTimelinePosts` combine several UNION ALL branches. Each branch is sorted and limited on its own, so SQLite walks a time-ordered index and stops after a few rows instead of sorting every matching row (raw_json included):
+
+```sql
+SELECT ... FROM (
+    SELECT * FROM (
+        SELECT ... FROM activities act INDEXED BY idx_activities_timeline_top
+        INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
+        WHERE act.activity_type = 'Create' AND act.local = 0 AND COALESCE(act.in_reply_to, '') = ''
+        ORDER BY act.created_at DESC LIMIT ?1
+    )
+    UNION ALL
+    SELECT * FROM ( ... )   -- other branches, each with ORDER BY ... LIMIT
+)
+ORDER BY created_at DESC LIMIT ?1
+```
+
+- `INDEXED BY` pins the partial indexes from `timelineIndexes` (`idx_activities_timeline_top`, `idx_activities_relay_timeline`, `idx_boosts_remote_timeline`, `idx_boosts_local_timeline`); without it the planner picks indexes that need a full sort
+- The filter `sqlTopLevelRemoteCreate` must stay identical to the WHERE clause of `idx_activities_timeline_top`
+- A post boosted by several accounts appears once per boost. After deduplication the readers widen the fetch (doubling, up to `timelineMaxFetchFactor` = 8 times the requested rows) until a full page of distinct posts is found or the queries run dry
+- The global timeline offset counts distinct posts, not raw rows
+
 ---
 
 ## Search Queries
@@ -281,18 +304,25 @@ SELECT
         WHEN 'activity' THEN COALESCE(a.object_url, '')
         ELSE ''
     END
-FROM posts_fts f
-JOIN posts_fts_lookup l ON l.fts_rowid = f.rowid
+FROM (
+    SELECT rid, score FROM (
+        SELECT rowid AS rid, rank AS score FROM posts_fts
+        WHERE posts_fts MATCH ?1
+        ORDER BY rowid DESC LIMIT ?2
+    )
+    ORDER BY score LIMIT ?3
+) best
+JOIN posts_fts f ON f.rowid = best.rid AND f.posts_fts MATCH ?1
+JOIN posts_fts_lookup l ON l.fts_rowid = best.rid
 LEFT JOIN notes n ON l.source_type = 'note' AND l.source_id = n.id
 LEFT JOIN activities a ON l.source_type = 'activity' AND l.source_id = a.id
-WHERE posts_fts MATCH ?
-ORDER BY rank, l.created_at DESC
-LIMIT ?
+ORDER BY best.score, l.created_at DESC
 ```
 
 **Features:**
 - FTS5 `MATCH` for full-text search with `rank` ordering (BM25 relevance)
-- `snippet()` generates highlighted excerpts with `<<`/`>>` markers
+- Only the newest `searchRankWindow` (500) matches are ranked (`?2`); the best `?3` are kept
+- `snippet()` generates highlighted excerpts with `<<`/`>>` markers, only for the returned rows
 - LEFT JOINs load `object_uri`/`object_url` from source tables at query time
 - Metadata (`source_type`, `created_at`) from lookup table, not FTS5
 - Tiebreaker ordering by `created_at DESC` for equal relevance scores
@@ -301,8 +331,9 @@ LIMIT ?
 
 User input is sanitized before FTS5 MATCH:
 1. Strip FTS5 operators (`AND`, `OR`, `NOT`, `NEAR`, `*`, `"`, `(`, `)`, `^`, `:`)
-2. Wrap remaining tokens as prefix queries: `"token"*`
-3. Multiple tokens are combined with implicit AND
+2. Drop one-letter tokens (not covered by the `prefix='2 3'` index)
+3. Wrap remaining tokens as prefix queries: `"token"*`
+4. Multiple tokens are combined with implicit AND
 
 Example: `hello world` → `"hello"* "world"*`
 

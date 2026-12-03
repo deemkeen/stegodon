@@ -245,7 +245,7 @@ Follow relationships between accounts. Can represent local-to-local, local-to-re
 Cached ActivityPub actors from other servers. Includes public keys for signature verification and inbox URIs for delivery. Cached data has a 24-hour TTL before refresh.
 
 ### activities
-Log of all ActivityPub activities (incoming and outgoing). Stores raw JSON for debugging and replay. The `from_relay` flag indicates content forwarded via relay subscriptions. Includes denormalized engagement counters for remote posts displayed in timelines.
+Log of all ActivityPub activities (incoming and outgoing). Stores raw JSON for debugging and replay. The `from_relay` flag indicates content forwarded via relay subscriptions. Includes denormalized engagement counters for remote posts displayed in timelines. Old relay posts and remote log activities are removed by the retention cleanup (see [Retention](#retention)).
 
 ### likes
 Like/favorite relationships between accounts and notes. For local notes, `note_id` references the note directly. For remote/federated posts, `object_uri` stores the ActivityPub object URI and `note_id` contains a deterministic placeholder UUID derived from the object URI (to satisfy the unique constraint).
@@ -383,7 +383,11 @@ Tracks which users have accepted which version of the terms. When terms are upda
 Stegodon uses SQLite FTS5 for full-text search across all posts (local notes and federated activities).
 
 ### posts_fts
-FTS5 virtual table storing only the searchable columns (content and author). The `unicode61` tokenizer handles Unicode text normalization.
+FTS5 virtual table storing only the searchable columns (content and author). The `unicode61` tokenizer handles Unicode text normalization. `prefix='2 3'` adds prefix indexes for 2- and 3-character prefixes, because every search word is run as a prefix query (`"word"*`). Databases created before the prefix option are rebuilt once on start, keeping their rowids so `posts_fts_lookup` stays valid.
+
+```sql
+CREATE VIRTUAL TABLE posts_fts USING fts5(content, author, tokenize='unicode61', prefix='2 3')
+```
 
 **Columns:**
 | Column | Description |
@@ -408,7 +412,9 @@ idx_posts_fts_lookup_rowid ON posts_fts_lookup(fts_rowid)
 
 **Design rationale:** Only `content` and `author` are stored in the FTS5 table to minimize memory usage. Metadata (`source_type`, `created_at`) lives in the lookup table. `object_uri` and `object_url` are loaded via LEFT JOIN from the source tables (`notes`, `activities`) at query time.
 
-**FTS sync:** The index is updated synchronously on every note/activity create, update, and delete operation.
+**FTS sync:** The index is updated synchronously on every note/activity create, update, and delete operation. The retention cleanup removes the index rows of the activities it deletes.
+
+**Ranking:** Only the newest 500 matches (by rowid) are ranked with bm25; the best of those are returned. One-letter words are ignored in queries.
 
 ## Indexes
 
@@ -426,17 +432,14 @@ idx_posts_fts_lookup_rowid ON posts_fts_lookup(fts_rowid)
 | follows | idx_follows_uri | uri |
 | remote_accounts | idx_remote_accounts_actor_uri | actor_uri |
 | remote_accounts | idx_remote_accounts_domain | domain |
-| activities | idx_activities_uri | activity_uri |
-| activities | idx_activities_processed | processed |
-| activities | idx_activities_type | activity_type |
 | activities | idx_activities_created_at | created_at DESC |
 | activities | idx_activities_object_uri | object_uri |
 | activities | idx_activities_from_relay | from_relay |
 | activities | idx_activities_in_reply_to | in_reply_to |
 | activities | idx_activities_actor_uri | actor_uri |
-| activities | idx_activities_relay_timeline | from_relay, activity_type, local, created_at DESC (partial) |
+| activities | idx_activities_relay_timeline | from_relay, activity_type, local, created_at DESC (partial: `from_relay = 1 AND activity_type = 'Create' AND local = 0`) |
 | activities | idx_activities_remote_timeline | activity_type, local, actor_uri, created_at DESC (partial) |
-| activities | idx_activities_global_timeline | activity_type, local, in_reply_to, created_at DESC (partial) |
+| activities | idx_activities_timeline_top | created_at DESC, actor_uri (partial: `activity_type = 'Create' AND local = 0 AND COALESCE(in_reply_to, '') = ''`) |
 | likes | idx_likes_note_id | note_id |
 | likes | idx_likes_account_id | account_id |
 | likes | idx_likes_object_uri | object_uri |
@@ -444,6 +447,8 @@ idx_posts_fts_lookup_rowid ON posts_fts_lookup(fts_rowid)
 | boosts | idx_boosts_account_id | account_id |
 | boosts | idx_boosts_remote_account_id | remote_account_id |
 | boosts | idx_boosts_object_uri | object_uri |
+| boosts | idx_boosts_remote_timeline | created_at DESC (partial: boosts by remote accounts with an `object_uri`) |
+| boosts | idx_boosts_local_timeline | created_at DESC (partial: `COALESCE(remote_account_id, '') = ''`) |
 | bans | idx_bans_account_id | account_id |
 | delivery_queue | idx_delivery_queue_next_retry | next_retry_at |
 | hashtags | idx_hashtags_name | name |
@@ -456,6 +461,8 @@ idx_posts_fts_lookup_rowid ON posts_fts_lookup(fts_rowid)
 | notifications | idx_notifications_account_id | account_id |
 | notifications | idx_notifications_created_at | created_at DESC |
 | notifications | idx_notifications_account_read | account_id, read |
+
+The `activity_uri` lookups use the UNIQUE constraint's index. The timeline queries sort and limit each UNION branch separately and pin the time-ordered partial indexes (`idx_activities_timeline_top`, `idx_activities_relay_timeline`, `idx_boosts_remote_timeline`, `idx_boosts_local_timeline`) with `INDEXED BY`; their WHERE clauses must match the query filters exactly. The obsolete indexes `idx_activities_uri`, `idx_activities_processed`, `idx_activities_type` and `idx_activities_global_timeline` are dropped on start.
 
 ## Denormalized Counters
 
@@ -472,3 +479,16 @@ These counters are:
 - **Decremented** when replies are deleted or likes/boosts are undone
 - **Deduplicated** to avoid counting federated copies of local posts twice
 - **Backfilled** during database migration for existing data
+
+## Retention
+
+Relay subscriptions and remote log activities would make the `activities` table grow without bound. A cleanup (`db/retention.go`) runs at startup and every 6 hours and deletes, in batches of 500:
+
+| Rows | Deleted after | Setting |
+|------|---------------|---------|
+| Relay posts (`from_relay = 1`, `Create`, remote) nobody interacted with | 30 days | `relayRetentionDays` / `STEGODON_RELAY_RETENTION_DAYS` |
+| Remote log activities (Delete, Undo, Update, Like, Announce, Add, ...) | 7 days | `activityRetentionDays` / `STEGODON_ACTIVITY_RETENTION_DAYS` |
+
+`0` disables a rule. Relay posts are kept when they are from a followed account, were liked, boosted or replied to locally, or have replies that arrived outside the relay. `Create`, `Follow` and `Accept` activities and local activities are never removed as log activities. Deleting a row also removes its `posts_fts` / `posts_fts_lookup` entries and decrements the reply count of a parent that stays.
+
+**Incremental vacuum:** the one-time migration `0012_incremental_vacuum` switches the database to `auto_vacuum=INCREMENTAL`, which SQLite only applies with a full `VACUUM`. That rewrite runs on the first start after upgrading, blocks while it runs, needs free disk space about the size of the database and can take minutes on large databases. After each cleanup that deleted rows, `PRAGMA incremental_vacuum` returns the freed pages to the file system.

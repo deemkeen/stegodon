@@ -12,7 +12,7 @@ The HomeTimeline is the primary content consumption view, showing a unified time
 - Content from relay subscriptions
 - Posts boosted by followed remote users
 
-Posts are sorted in reverse chronological order with automatic refresh every 30 seconds.
+Posts are sorted in reverse chronological order with automatic refresh every 10 seconds (`TimelineRefreshSeconds`).
 
 ---
 
@@ -27,6 +27,8 @@ type Model struct {
     Width       int
     Height      int
     isActive    bool             // Track if view is visible (prevents ticker leaks)
+    tickerRunning bool           // A refresh tick is pending or its load is in flight
+    tickGen     int              // Bumped on (de)activation; stale ticks are dropped
     showingURL  bool             // Toggle between content and URL display
     LocalDomain string           // For mention highlighting
 }
@@ -112,13 +114,13 @@ remoteAuthorStyle = lipgloss.NewStyle().
 The timeline auto-refreshes while active to show new content:
 
 ```go
-const TimelineRefreshSeconds = 30
+const TimelineRefreshSeconds = 10
 
-type refreshTickMsg struct{}
+type refreshTickMsg struct{ gen int }
 
-func tickRefresh() tea.Cmd {
+func tickRefresh(gen int) tea.Cmd {
     return tea.Tick(TimelineRefreshSeconds * time.Second, func(t time.Time) tea.Msg {
-        return refreshTickMsg{}
+        return refreshTickMsg{gen: gen}
     })
 }
 ```
@@ -129,34 +131,48 @@ func tickRefresh() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     switch msg := msg.(type) {
     case common.ActivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil  // Addressed to another view
+        }
         m.isActive = true
-        m.Selected = 0
-        m.Offset = 0
+        m.tickGen++  // Drop ticks pending from an earlier activation
         m.showingURL = false
+        if len(m.Posts) > 0 {
+            m.tickerRunning = true
+            return m, tickRefresh(m.tickGen)
+        }
+        m.tickerRunning = false
         return m, loadHomePosts(m.AccountId)
 
     case common.DeactivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = false
+        m.tickerRunning = false
+        m.tickGen++
         return m, nil  // Stop ticker chain
 
     case refreshTickMsg:
-        if m.isActive {
-            return m, loadHomePosts(m.AccountId)
+        if !m.isActive || msg.gen != m.tickGen {
+            return m, nil  // Inactive or stale tick: don't restart
         }
-        return m, nil  // Don't restart if inactive
+        m.tickerRunning = false  // Tick consumed; postsLoadedMsg schedules the next
+        return m, loadHomePosts(m.AccountId)
 
     case postsLoadedMsg:
         m.Posts = msg.posts
-        // Schedule next tick only if still active
-        if m.isActive {
-            return m, tickRefresh()
+        // Schedule next tick only if active and none is pending
+        if m.isActive && !m.tickerRunning {
+            m.tickerRunning = true
+            return m, tickRefresh(m.tickGen)
         }
         return m, nil
     }
 }
 ```
 
-This pattern prevents goroutine leaks when users navigate away.
+This pattern prevents goroutine leaks when users navigate away, and the tick generation keeps a quick leave-and-return from starting a second ticker chain. The home timeline is activated at login (`ActivateViewMsg{View: ViewHome}`) because it is shown in the right panel.
 
 ---
 

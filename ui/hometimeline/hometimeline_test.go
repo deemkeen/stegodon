@@ -1017,3 +1017,67 @@ func TestView_EngagementInfo_NotShowing(t *testing.T) {
 		t.Error("Expected normal content to be displayed")
 	}
 }
+
+// The refresh must keep running: tick -> load -> posts loaded -> next tick.
+// It used to stop after the first refresh because the ticker flag stayed set.
+func TestRefreshChain_Continues(t *testing.T) {
+	m := InitialModel(uuid.New(), 120, 40, "")
+	m.Posts = []domain.HomePost{{ID: uuid.New(), Author: "a", Content: "x"}}
+
+	m, cmd := m.Update(common.ActivateViewMsg{View: common.ViewHome})
+	if cmd == nil || !m.tickerRunning {
+		t.Fatal("activation with loaded posts should schedule a tick")
+	}
+	for round := range 3 {
+		var load tea.Cmd
+		m, load = m.Update(refreshTickMsg{gen: m.tickGen})
+		if load == nil {
+			t.Fatalf("round %d: tick did not reload", round)
+		}
+		var next tea.Cmd
+		m, next = m.Update(postsLoadedMsg{posts: m.Posts})
+		if next == nil {
+			t.Fatalf("round %d: no next tick after refresh", round)
+		}
+	}
+}
+
+func TestRefreshChain_StaleTickIgnored(t *testing.T) {
+	m := InitialModel(uuid.New(), 120, 40, "")
+	m.Posts = []domain.HomePost{{ID: uuid.New()}}
+	m, _ = m.Update(common.ActivateViewMsg{View: common.ViewHome})
+	staleGen := m.tickGen
+	m, _ = m.Update(common.DeactivateViewMsg{View: common.ViewHome})
+	m, _ = m.Update(common.ActivateViewMsg{View: common.ViewHome})
+
+	if _, cmd := m.Update(refreshTickMsg{gen: staleGen}); cmd != nil {
+		t.Error("a tick from an earlier activation must not start a second chain")
+	}
+	if _, cmd := m.Update(refreshTickMsg{gen: m.tickGen}); cmd == nil {
+		t.Error("the current tick should reload")
+	}
+}
+
+func TestRefreshChain_ExtraReloadDoesNotForkChain(t *testing.T) {
+	m := InitialModel(uuid.New(), 120, 40, "")
+	m.Posts = []domain.HomePost{{ID: uuid.New()}}
+	m, _ = m.Update(common.ActivateViewMsg{View: common.ViewHome})
+	// A reload triggered by UpdateNoteList while a tick is pending
+	m, _ = m.Update(common.UpdateNoteList)
+	if _, cmd := m.Update(postsLoadedMsg{posts: m.Posts}); cmd != nil {
+		t.Error("reload while a tick is pending must not schedule another tick")
+	}
+}
+
+func TestActivation_OnlyForHome(t *testing.T) {
+	m := InitialModel(uuid.New(), 120, 40, "")
+	m, cmd := m.Update(common.ActivateViewMsg{View: common.ViewGlobal})
+	if m.isActive || cmd != nil {
+		t.Error("home timeline reacted to an activation for another view")
+	}
+	m, _ = m.Update(common.ActivateViewMsg{View: common.ViewHome})
+	m, _ = m.Update(common.DeactivateViewMsg{View: common.ViewGlobal})
+	if !m.isActive {
+		t.Error("home timeline deactivated by a message for another view")
+	}
+}

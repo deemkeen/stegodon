@@ -71,7 +71,8 @@ type Model struct {
 	Width              int
 	Height             int
 	isActive           bool     // Track if this view is currently visible
-	tickerRunning      bool     // Track if refresh ticker is already running (prevents multiple ticker chains)
+	tickerRunning      bool     // A refresh tick is pending or its load is in flight (one ticker chain at a time)
+	tickGen            int      // Incremented on (de)activation; ticks of an older generation are dropped
 	showingURL         bool     // Track if URL is displayed instead of content
 	showingEngagement  bool     // Track if engagement info (likes/boosts) is displayed
 	engagementLikers   []string // List of users who liked the selected post
@@ -104,12 +105,12 @@ func (m Model) Init() tea.Cmd {
 }
 
 // refreshTickMsg is sent periodically to refresh the timeline
-type refreshTickMsg struct{}
+type refreshTickMsg struct{ gen int }
 
 // tickRefresh returns a command that sends refreshTickMsg
-func tickRefresh() tea.Cmd {
+func tickRefresh(gen int) tea.Cmd {
 	return tea.Tick(common.TimelineRefreshSeconds*time.Second, func(t time.Time) tea.Msg {
-		return refreshTickMsg{}
+		return refreshTickMsg{gen: gen}
 	})
 }
 
@@ -124,18 +125,29 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case common.DeactivateViewMsg:
+		if !msg.For(common.ViewGlobal) {
+			return m, nil
+		}
+		// View is becoming inactive (user navigated away): stop the ticker chain
 		m.isActive = false
-		m.tickerRunning = false // Stop ticker chain
+		m.tickerRunning = false
+		m.tickGen++
 		return m, nil
 
 	case common.ActivateViewMsg:
+		if !msg.For(common.ViewGlobal) {
+			return m, nil
+		}
+		// View is becoming active (user navigated here). A new generation
+		// drops ticks still pending from an earlier activation.
 		m.isActive = true
+		m.tickGen++
 		m.showingURL = false
 		m.showingEngagement = false
 		if len(m.Posts) > 0 {
 			// Posts already loaded (view was visible but unfocused) — just start refresh ticker
-			m.tickerRunning = false
-			return m, tickRefresh()
+			m.tickerRunning = true
+			return m, tickRefresh(m.tickGen)
 		}
 		// First activation or no data yet — full load with spinner
 		m.tickerRunning = false
@@ -151,10 +163,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case refreshTickMsg:
-		if m.isActive {
-			return m, loadGlobalPosts()
+		// Drop ticks of an earlier activation and stop when inactive
+		if !m.isActive || msg.gen != m.tickGen {
+			return m, nil
 		}
-		return m, nil
+		// The tick is consumed; postsLoadedMsg schedules the next one
+		m.tickerRunning = false
+		return m, loadGlobalPosts()
 
 	case postsLoadedMsg:
 		m.initialLoad = false
@@ -172,7 +187,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		// This prevents multiple ticker chains from UpdateNoteList reloads
 		if m.isActive && !m.tickerRunning {
 			m.tickerRunning = true
-			return m, tickRefresh()
+			return m, tickRefresh(m.tickGen)
 		}
 		return m, nil
 

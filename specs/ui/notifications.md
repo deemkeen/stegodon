@@ -125,16 +125,22 @@ func (n Notification) TypeLabel() string {
 
 ## Auto-Refresh Pattern
 
-The notifications view keeps refreshing to update the unread badge count:
+The notifications view keeps refreshing to update the unread badge count. It is activated at login (`ActivateViewMsg{View: ViewNotifications}`) together with the home timeline, and only reacts to (de)activation messages addressed to it:
 
 ```go
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     switch msg := msg.(type) {
     case common.ActivateViewMsg:
+        if !msg.For(common.ViewNotifications) {
+            return m, nil
+        }
         m.isActive = true
         return m, loadNotifications(m.AccountId)
 
     case common.DeactivateViewMsg:
+        if !msg.For(common.ViewNotifications) {
+            return m, nil
+        }
         // Don't actually deactivate - keep refreshing for badge
         m.isActive = false
         return m, nil
@@ -142,11 +148,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     case notificationsLoadedMsg:
         m.Notifications = msg.notifications
         m.UnreadCount = msg.unreadCount
-        // Schedule next tick to keep badge updated
-        return m, tickRefresh()
+        // Schedule next tick to keep badge updated (only if not already running)
+        if !m.tickerRunning {
+            m.tickerRunning = true
+            return m, tickRefresh()
+        }
+        return m, nil
 
     case refreshTickMsg:
-        // Always refresh to keep badge count updated
+        // Always refresh to keep badge count updated. The tick is consumed,
+        // so notificationsLoadedMsg schedules the next one.
+        m.tickerRunning = false
         return m, loadNotifications(m.AccountId)
     }
 }
@@ -365,7 +377,11 @@ case notificationsLoadedMsg:
     if m.Selected < 0 {
         m.Selected = 0
     }
-    return m, tickRefresh()
+    if !m.tickerRunning {
+        m.tickerRunning = true
+        return m, tickRefresh()
+    }
+    return m, nil
 ```
 
 ---

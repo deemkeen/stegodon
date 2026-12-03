@@ -197,29 +197,41 @@ Unlike Tab navigation, ProfileView tracks where the user came from and returns t
 Views receive lifecycle messages for resource management:
 
 ```go
-// Sent when view becomes active
-type ActivateViewMsg struct{}
+// Sent when view becomes active; View names the target (ViewHome, ViewMyPosts,
+// ViewGlobal, ViewNotifications, ViewThread; zero value ViewAll = every view)
+type ActivateViewMsg struct{ View ViewID }
 
 // Sent when view becomes inactive
-type DeactivateViewMsg struct{}
+type DeactivateViewMsg struct{ View ViewID }
 ```
 
-This pattern prevents goroutine leaks in auto-refresh views:
+Each model only reacts to messages addressed to it (`msg.For(...)`), so activating one view does not make the other timelines load. At login only the home timeline and notifications are activated; the global timeline loads when it is opened.
+
+This pattern prevents goroutine leaks in auto-refresh views. Ticks carry a generation (`tickGen`, bumped on every (de)activation) so a tick left over from an earlier activation cannot start a second chain:
 
 ```go
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     switch msg := msg.(type) {
     case common.ActivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = true
-        return m, tea.Batch(loadData(), tickRefresh())
+        m.tickGen++
+        return m, loadData() // dataLoadedMsg schedules tickRefresh(m.tickGen)
     case common.DeactivateViewMsg:
+        if !msg.For(common.ViewHome) {
+            return m, nil
+        }
         m.isActive = false
+        m.tickGen++
         return m, nil  // Stop refresh ticker
     case refreshTickMsg:
-        if m.isActive {
-            return m, tea.Batch(loadData(), tickRefresh())
+        if !m.isActive || msg.gen != m.tickGen {
+            return m, nil  // Inactive or stale tick: don't restart
         }
-        return m, nil  // Don't restart if inactive
+        m.tickerRunning = false
+        return m, loadData()
     }
 }
 ```
@@ -389,8 +401,8 @@ Account Lookup
 // When switching views
 func switchToView(newState SessionState) tea.Cmd {
     return tea.Batch(
-        func() tea.Msg { return common.DeactivateViewMsg{} }, // Old view
-        func() tea.Msg { return common.ActivateViewMsg{} },   // New view
+        func() tea.Msg { return common.DeactivateViewMsg{View: oldViewID} }, // Old view
+        func() tea.Msg { return common.ActivateViewMsg{View: newViewID} },   // New view
     )
 }
 ```
@@ -453,28 +465,27 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 Views with real-time updates use a safe refresh pattern:
 
 ```go
-const refreshInterval = 30 * time.Second
+type refreshTickMsg struct{ gen int }
 
-type refreshTickMsg struct{}
-
-func tickRefresh() tea.Cmd {
-    return tea.Tick(refreshInterval, func(t time.Time) tea.Msg {
-        return refreshTickMsg{}
+func tickRefresh(gen int) tea.Cmd {
+    return tea.Tick(common.TimelineRefreshSeconds*time.Second, func(t time.Time) tea.Msg {
+        return refreshTickMsg{gen: gen}
     })
 }
 
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
     switch msg := msg.(type) {
     case refreshTickMsg:
-        if m.isActive {
-            return m, tea.Batch(loadData(), tickRefresh())
+        if !m.isActive || msg.gen != m.tickGen {
+            return m, nil  // Stop ticker when inactive or the tick is stale
         }
-        return m, nil  // Stop ticker when inactive
+        m.tickerRunning = false
+        return m, loadData()  // the loaded message schedules tickRefresh(m.tickGen)
     }
 }
 ```
 
-This prevents goroutine leaks when users navigate away from auto-refreshing views.
+This prevents goroutine leaks when users navigate away from auto-refreshing views. See [auto-refresh](../features/auto-refresh.md) for the full pattern.
 
 ---
 

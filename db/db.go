@@ -19,6 +19,7 @@ import (
 	"modernc.org/sqlite"
 	sqlitelib "modernc.org/sqlite/lib"
 	"time"
+	"unicode/utf8"
 )
 
 // DB is the database struct.
@@ -601,8 +602,19 @@ var connectionPragmas = []string{
 	"foreign_keys(1)",     // Enforce FK constraints (incl. ON DELETE CASCADE)
 	"synchronous(NORMAL)", // Reduces fsync calls (safe with WAL)
 	"temp_store(MEMORY)",  // Store temp tables in RAM
-	"cache_size(-64000)",  // 64MB cache per connection
+	// 16MB page cache per connection. Pages beyond that come from the memory
+	// map below, which all connections share through the OS page cache (a
+	// 64MB cache per connection could grow past the RAM of a small server).
+	"cache_size(-16000)",
+	"mmap_size(268435456)", // Read up to 256MB of the file through mmap instead of read()
+	// Truncate the WAL file to 64MB after a checkpoint. Without a limit it stays
+	// as large as its biggest write burst (a purge or VACUUM) forever.
+	"journal_size_limit(67108864)",
 }
+
+// maxOpenConns limits the pool. SQLite runs one writer at a time and timeline
+// reads take milliseconds, so a few connections serve many SSH sessions.
+const maxOpenConns = 8
 
 // buildDSN returns the driver DSN for a database file with per-connection PRAGMAs.
 func buildDSN(path string) string {
@@ -627,8 +639,8 @@ func GetDB() *DB {
 		}
 
 		// Configure connection pool for concurrent access
-		db.SetMaxOpenConns(25)
-		db.SetMaxIdleConns(5)
+		db.SetMaxOpenConns(maxOpenConns)
+		db.SetMaxIdleConns(4)
 		db.SetConnMaxLifetime(time.Hour)
 
 		// Try to enable WAL2 mode, fall back to WAL if not supported
@@ -660,7 +672,7 @@ func GetDB() *DB {
 			slog.Info("Database foreign key enforcement active on all connections")
 		}
 
-		slog.Info("Database initialized with connection pooling", "max_connections", 25)
+		slog.Info("Database initialized with connection pooling", "max_connections", maxOpenConns)
 
 		dbInstance = &DB{db: db}
 
@@ -1226,13 +1238,12 @@ func (db *DB) ReadActivityById(id uuid.UUID) (error, *domain.Activity) {
 	return nil, &activity
 }
 
-// ReadActivityByObjectURI reads an activity by the object URI
-// First tries exact match on object_uri column, falls back to searching raw_json for older activities
+// ReadActivityByObjectURI reads the Create activity for an object URI. It
+// returns (nil, nil) when there is none.
 func (db *DB) ReadActivityByObjectURI(objectURI string) (error, *domain.Activity) {
 	var activity domain.Activity
 	var idStr, actorURIStr string
 
-	// First try exact match on object_uri column (faster and more reliable)
 	err := db.db.QueryRow(
 		`SELECT id, activity_uri, activity_type, actor_uri, raw_json, processed, local, created_at, COALESCE(like_count, 0), COALESCE(boost_count, 0)
 		 FROM activities
@@ -1250,39 +1261,14 @@ func (db *DB) ReadActivityByObjectURI(objectURI string) (error, *domain.Activity
 		return nil, &activity
 	}
 
-	// If not found by column, fall back to LIKE search in raw_json for older activities
-	if err.Error() != "sql: no rows in result set" {
-		return err, nil
+	// Not found. There is no fallback to searching raw_json: object_uri is filled
+	// on insert and was backfilled for old rows (migration 0011), and a LIKE over
+	// raw_json reads the whole table, which inbox Like/Announce/Delete for unknown
+	// objects used to trigger on every request.
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-
-	// Escape LIKE special characters to prevent wildcard injection
-	escapedURI := strings.ReplaceAll(objectURI, "\\", "\\\\") // Escape backslash first
-	escapedURI = strings.ReplaceAll(escapedURI, "%", "\\%")
-	escapedURI = strings.ReplaceAll(escapedURI, "_", "\\_")
-
-	// Search for CREATE activities where the raw JSON contains the object URI
-	// Filter by activity_type='Create' to avoid finding Update/Delete activities
-	err = db.db.QueryRow(
-		`SELECT id, activity_uri, activity_type, actor_uri, raw_json, processed, local, created_at, COALESCE(like_count, 0), COALESCE(boost_count, 0)
-		 FROM activities
-		 WHERE activity_type = 'Create' AND raw_json LIKE ? ESCAPE '\'
-		 ORDER BY created_at DESC
-		 LIMIT 1`,
-		"%\"id\":\""+escapedURI+"\"%",
-	).Scan(&idStr, &activity.ActivityURI, &activity.ActivityType, &actorURIStr,
-		&activity.RawJSON, &activity.Processed, &activity.Local, &activity.CreatedAt, &activity.LikeCount, &activity.BoostCount)
-
-	if err != nil {
-		if err.Error() == "sql: no rows in result set" {
-			return nil, nil
-		}
-		return err, nil
-	}
-
-	activity.Id, _ = uuid.Parse(idStr)
-	activity.ActorURI = actorURIStr
-
-	return nil, &activity
+	return err, nil
 }
 
 // ReadFederatedActivities returns recent Create activities from remote actors
@@ -1325,201 +1311,230 @@ func (db *DB) ReadFederatedActivities(accountId uuid.UUID, limit int) (error, *[
 	return nil, &activities
 }
 
-// Home Timeline queries - combines local notes and remote activities
-const (
-	// Non-boost posts for home timeline: local notes + followed remote + relay activities
-	// Uses UNION ALL for efficient SQL-level sorting and pagination
-	sqlSelectHomeNonBoostPosts = `
-		SELECT id, author, content, created_at, object_uri, object_url,
-		       is_local, reply_count, like_count, boost_count, '' as boosted_by
-		FROM (
-			-- Local notes (own + followed local users, excluding replies)
-			SELECT
-				n.id as id,
-				a.username as author,
-				n.message as content,
-				n.created_at as created_at,
-				COALESCE(n.object_uri, '') as object_uri,
-				'' as object_url,
-				1 as is_local,
-				COALESCE(n.reply_count, 0) as reply_count,
-				COALESCE(n.like_count, 0) as like_count,
-				COALESCE(n.boost_count, 0) as boost_count,
-				'' as raw_json
+// Timeline queries.
+//
+// Every branch of a timeline UNION is sorted and limited on its own
+// (SELECT * FROM (... ORDER BY ... LIMIT ?)), so SQLite walks a time-ordered
+// index and stops after a few rows instead of sorting every matching row of the
+// activities table, raw_json included. INDEXED BY pins the indexes from
+// timelineIndexes: without it the planner picks indexes that need a full sort.
+
+// sqlTopLevelRemoteCreate selects remote posts that are not replies. It must stay
+// identical to the WHERE clause of idx_activities_timeline_top.
+const sqlTopLevelRemoteCreate = `act.activity_type = 'Create' AND act.local = 0 AND COALESCE(act.in_reply_to, '') = ''`
+
+// Home timeline: posts without boosts (local notes, followed remote accounts,
+// relays). ?1 = account id, ?2 = limit.
+const sqlSelectHomeNonBoostPosts = `
+	SELECT id, author, content, created_at, object_uri, object_url,
+	       is_local, reply_count, like_count, boost_count, '' AS boosted_by
+	FROM (
+		-- Local notes (own + followed local users, excluding replies)
+		SELECT * FROM (
+			SELECT n.id AS id, a.username AS author, n.message AS content, n.created_at AS created_at,
+				COALESCE(n.object_uri, '') AS object_uri, '' AS object_url, 1 AS is_local,
+				COALESCE(n.reply_count, 0) AS reply_count, COALESCE(n.like_count, 0) AS like_count,
+				COALESCE(n.boost_count, 0) AS boost_count
 			FROM notes n
 			INNER JOIN accounts a ON a.id = n.user_id
 			WHERE (n.in_reply_to_uri IS NULL OR n.in_reply_to_uri = '')
-			AND (n.user_id = ? OR n.user_id IN (
+			AND (n.user_id = ?1 OR n.user_id IN (
 				SELECT target_account_id FROM follows
-				WHERE account_id = ? AND accepted = 1 AND is_local = 1
+				WHERE account_id = ?1 AND accepted = 1 AND is_local = 1
 			))
+			ORDER BY n.created_at DESC LIMIT ?2
+		)
 
-			UNION ALL
+		UNION ALL
 
-			-- Remote activities from followed remote users (excluding replies)
-			SELECT
-				act.id as id,
-				'@' || ra.username || '@' || ra.domain as author,
-				act.raw_json as content,
-				act.created_at as created_at,
-				act.object_uri as object_uri,
-				COALESCE(act.object_url, '') as object_url,
-				0 as is_local,
-				COALESCE(act.reply_count, 0) as reply_count,
-				COALESCE(act.like_count, 0) as like_count,
-				COALESCE(act.boost_count, 0) as boost_count,
-				act.raw_json as raw_json
-			FROM activities act
+		-- Posts of followed remote accounts (excluding replies)
+		SELECT * FROM (
+			SELECT act.id, '@' || ra.username || '@' || ra.domain, act.raw_json, act.created_at,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 0,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0)
+			FROM activities act INDEXED BY idx_activities_timeline_top
 			INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
 			INNER JOIN follows f ON f.target_account_id = ra.id
-			WHERE act.activity_type = 'Create' AND act.local = 0
-			AND f.account_id = ? AND f.accepted = 1 AND f.is_local = 0
-			AND (act.in_reply_to IS NULL OR act.in_reply_to = '')
+				AND f.account_id = ?1 AND f.accepted = 1 AND f.is_local = 0
+			WHERE ` + sqlTopLevelRemoteCreate + `
+			ORDER BY act.created_at DESC LIMIT ?2
+		)
 
-			UNION ALL
+		UNION ALL
 
-			-- Relay-forwarded activities (excluding replies)
-			SELECT
-				act.id as id,
-				COALESCE('@' || ra.username || '@' || ra.domain, act.actor_uri) as author,
-				act.raw_json as content,
-				act.created_at as created_at,
-				act.object_uri as object_uri,
-				COALESCE(act.object_url, '') as object_url,
-				0 as is_local,
-				COALESCE(act.reply_count, 0) as reply_count,
-				COALESCE(act.like_count, 0) as like_count,
-				COALESCE(act.boost_count, 0) as boost_count,
-				act.raw_json as raw_json
-			FROM activities act
+		-- Relay-forwarded posts (excluding replies)
+		SELECT * FROM (
+			SELECT act.id, COALESCE('@' || ra.username || '@' || ra.domain, act.actor_uri), act.raw_json, act.created_at,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 0,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0)
+			FROM activities act INDEXED BY idx_activities_relay_timeline
 			LEFT JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
-			WHERE act.activity_type = 'Create' AND act.local = 0 AND act.from_relay = 1
-			AND (act.in_reply_to IS NULL OR act.in_reply_to = '')
-		) combined
-		ORDER BY created_at DESC LIMIT ?`
+			WHERE act.from_relay = 1 AND ` + sqlTopLevelRemoteCreate + `
+			ORDER BY act.created_at DESC LIMIT ?2
+		)
+	)
+	ORDER BY created_at DESC LIMIT ?2`
 
-	// Boost posts for home timeline: boosted local + boosted remote (local boosters) + boosted remote (remote boosters)
-	// Uses UNION ALL for efficient SQL-level sorting and pagination
-	sqlSelectHomeBoostPosts = `
-		SELECT id, author, content, created_at, object_uri, object_url,
-		       is_local, reply_count, like_count, boost_count, boosted_by
-		FROM (
-			-- Boosted local posts (own boosts + boosts from followed local users)
-			SELECT
-				n.id as id,
-				a.username as author,
-				n.message as content,
-				b.created_at as created_at,
-				COALESCE(n.object_uri, '') as object_uri,
-				'' as object_url,
-				1 as is_local,
-				COALESCE(n.reply_count, 0) as reply_count,
-				COALESCE(n.like_count, 0) as like_count,
-				COALESCE(n.boost_count, 0) as boost_count,
-				'@' || booster.username as boosted_by,
-				'' as raw_json
+// Home timeline: boosts by the user, followed local users and followed remote
+// accounts. ?1 = account id, ?2 = limit.
+const sqlSelectHomeBoostPosts = `
+	SELECT id, author, content, created_at, object_uri, object_url,
+	       is_local, reply_count, like_count, boost_count, boosted_by
+	FROM (
+		-- Local posts boosted by the user (not their own) or by followed local users
+		SELECT * FROM (
+			SELECT n.id AS id, a.username AS author, n.message AS content, b.created_at AS created_at,
+				COALESCE(n.object_uri, '') AS object_uri, '' AS object_url, 1 AS is_local,
+				COALESCE(n.reply_count, 0) AS reply_count, COALESCE(n.like_count, 0) AS like_count,
+				COALESCE(n.boost_count, 0) AS boost_count, '@' || booster.username AS boosted_by
 			FROM boosts b
 			INNER JOIN accounts booster ON booster.id = b.account_id
 			INNER JOIN notes n ON n.id = b.note_id
 			INNER JOIN accounts a ON a.id = n.user_id
-			WHERE b.account_id = ? AND n.user_id != ?
+			WHERE (b.account_id = ?1 AND n.user_id != ?1)
+			OR b.account_id IN (SELECT target_account_id FROM follows WHERE account_id = ?1 AND accepted = 1)
+			ORDER BY b.created_at DESC LIMIT ?2
+		)
 
-			UNION
+		UNION ALL
 
-			SELECT
-				n.id as id,
-				a.username as author,
-				n.message as content,
-				b.created_at as created_at,
-				COALESCE(n.object_uri, '') as object_uri,
-				'' as object_url,
-				1 as is_local,
-				COALESCE(n.reply_count, 0) as reply_count,
-				COALESCE(n.like_count, 0) as like_count,
-				COALESCE(n.boost_count, 0) as boost_count,
-				'@' || booster.username as boosted_by,
-				'' as raw_json
+		-- Remote posts boosted by the user or by followed local users
+		SELECT * FROM (
+			SELECT act.id, '@' || ra.username || '@' || ra.domain, act.raw_json, b.created_at,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 0,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0),
+				'@' || booster.username
 			FROM boosts b
 			INNER JOIN accounts booster ON booster.id = b.account_id
-			INNER JOIN notes n ON n.id = b.note_id
-			INNER JOIN accounts a ON a.id = n.user_id
-			INNER JOIN follows f ON f.target_account_id = b.account_id AND f.account_id = ? AND f.accepted = 1
-
-			UNION ALL
-
-			-- Boosted remote posts (local boosters: own + followed)
-			SELECT
-				act.id as id,
-				'@' || ra.username || '@' || ra.domain as author,
-				act.raw_json as content,
-				b.created_at as created_at,
-				act.object_uri as object_uri,
-				COALESCE(act.object_url, '') as object_url,
-				0 as is_local,
-				COALESCE(act.reply_count, 0) as reply_count,
-				COALESCE(act.like_count, 0) as like_count,
-				COALESCE(act.boost_count, 0) as boost_count,
-				'@' || booster.username as boosted_by,
-				act.raw_json as raw_json
-			FROM boosts b
-			INNER JOIN accounts booster ON booster.id = b.account_id
-			INNER JOIN activities act ON act.object_uri = b.object_uri
+			INNER JOIN activities act ON act.object_uri = b.object_uri AND act.activity_type = 'Create'
 			INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
-			WHERE b.account_id = ? AND b.object_uri IS NOT NULL AND b.object_uri != ''
-
-			UNION
-
-			SELECT
-				act.id as id,
-				'@' || ra.username || '@' || ra.domain as author,
-				act.raw_json as content,
-				b.created_at as created_at,
-				act.object_uri as object_uri,
-				COALESCE(act.object_url, '') as object_url,
-				0 as is_local,
-				COALESCE(act.reply_count, 0) as reply_count,
-				COALESCE(act.like_count, 0) as like_count,
-				COALESCE(act.boost_count, 0) as boost_count,
-				'@' || booster.username as boosted_by,
-				act.raw_json as raw_json
-			FROM boosts b
-			INNER JOIN accounts booster ON booster.id = b.account_id
-			INNER JOIN activities act ON act.object_uri = b.object_uri
-			INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
-			INNER JOIN follows f ON f.target_account_id = b.account_id AND f.account_id = ? AND f.accepted = 1
 			WHERE b.object_uri IS NOT NULL AND b.object_uri != ''
+			AND (b.account_id = ?1 OR b.account_id IN (
+				SELECT target_account_id FROM follows WHERE account_id = ?1 AND accepted = 1
+			))
+			ORDER BY b.created_at DESC LIMIT ?2
+		)
 
-			UNION ALL
+		UNION ALL
 
-			-- Boosted remote posts (remote boosters from followed remote users)
-			SELECT
-				act.id as id,
-				'@' || ra_author.username || '@' || ra_author.domain as author,
-				act.raw_json as content,
-				b.created_at as created_at,
-				act.object_uri as object_uri,
-				COALESCE(act.object_url, '') as object_url,
-				0 as is_local,
-				COALESCE(act.reply_count, 0) as reply_count,
-				COALESCE(act.like_count, 0) as like_count,
-				COALESCE(act.boost_count, 0) as boost_count,
-				'@' || ra_booster.username || '@' || ra_booster.domain as boosted_by,
-				act.raw_json as raw_json
-			FROM boosts b
+		-- Posts boosted by followed remote accounts
+		SELECT * FROM (
+			SELECT act.id, '@' || ra_author.username || '@' || ra_author.domain, act.raw_json, b.created_at,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 0,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0),
+				'@' || ra_booster.username || '@' || ra_booster.domain
+			FROM boosts b INDEXED BY idx_boosts_remote_timeline
+			INNER JOIN follows f ON f.target_account_id = b.remote_account_id
+				AND f.account_id = ?1 AND f.accepted = 1
 			INNER JOIN remote_accounts ra_booster ON ra_booster.id = b.remote_account_id
-			INNER JOIN activities act ON act.object_uri = b.object_uri
+			INNER JOIN activities act ON act.object_uri = b.object_uri AND act.activity_type = 'Create'
 			INNER JOIN remote_accounts ra_author ON ra_author.actor_uri = act.actor_uri
-			INNER JOIN follows f ON f.target_account_id = b.remote_account_id AND f.account_id = ? AND f.accepted = 1
 			WHERE b.remote_account_id IS NOT NULL AND b.remote_account_id != ''
 			AND b.object_uri IS NOT NULL AND b.object_uri != ''
-		) combined
-		ORDER BY created_at DESC LIMIT ?`
-)
+			ORDER BY b.created_at DESC LIMIT ?2
+		)
+	)
+	ORDER BY created_at DESC LIMIT ?2`
+
+// Global timeline: all top-level posts and boosts. ?1 = number of rows.
+const sqlSelectGlobalTimelinePosts = `
+	SELECT id, username, user_domain, profile_url, object_uri, object_url,
+	       is_remote, message, created_at, reply_count, like_count, boost_count, boosted_by
+	FROM (
+		-- Local posts (excluding replies)
+		SELECT * FROM (
+			SELECT n.id AS id, a.username AS username, '' AS user_domain, '/u/' || a.username AS profile_url,
+				COALESCE(n.object_uri, '') AS object_uri, '' AS object_url, 0 AS is_remote,
+				n.message AS message, n.created_at AS created_at,
+				COALESCE(n.reply_count, 0) AS reply_count, COALESCE(n.like_count, 0) AS like_count,
+				COALESCE(n.boost_count, 0) AS boost_count, '' AS boosted_by
+			FROM notes n
+			INNER JOIN accounts a ON a.id = n.user_id
+			WHERE (n.in_reply_to_uri IS NULL OR n.in_reply_to_uri = '')
+			ORDER BY n.created_at DESC LIMIT ?1
+		)
+
+		UNION ALL
+
+		-- Remote posts (excluding replies)
+		SELECT * FROM (
+			SELECT act.id, ra.username, ra.domain, ra.actor_uri,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 1,
+				act.raw_json, act.created_at,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0), ''
+			FROM activities act INDEXED BY idx_activities_timeline_top
+			INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
+			WHERE ` + sqlTopLevelRemoteCreate + `
+			ORDER BY act.created_at DESC LIMIT ?1
+		)
+
+		UNION ALL
+
+		-- Local posts boosted by local users (not their own)
+		SELECT * FROM (
+			SELECT n.id, a.username, '', '/u/' || a.username,
+				COALESCE(n.object_uri, ''), '', 0,
+				n.message, b.created_at,
+				COALESCE(n.reply_count, 0), COALESCE(n.like_count, 0), COALESCE(n.boost_count, 0),
+				'@' || booster.username
+			FROM boosts b INDEXED BY idx_boosts_local_timeline
+			INNER JOIN accounts booster ON booster.id = b.account_id
+			INNER JOIN notes n ON n.id = b.note_id
+			INNER JOIN accounts a ON a.id = n.user_id
+			WHERE COALESCE(b.remote_account_id, '') = '' AND b.account_id != n.user_id
+			ORDER BY b.created_at DESC LIMIT ?1
+		)
+
+		UNION ALL
+
+		-- Remote posts boosted by local users
+		SELECT * FROM (
+			SELECT act.id, ra.username, ra.domain, ra.actor_uri,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 1,
+				act.raw_json, b.created_at,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0),
+				'@' || booster.username
+			FROM boosts b INDEXED BY idx_boosts_local_timeline
+			INNER JOIN accounts booster ON booster.id = b.account_id
+			INNER JOIN activities act ON act.object_uri = b.object_uri AND act.activity_type = 'Create'
+			INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
+			WHERE COALESCE(b.remote_account_id, '') = ''
+			AND b.object_uri IS NOT NULL AND b.object_uri != ''
+			ORDER BY b.created_at DESC LIMIT ?1
+		)
+
+		UNION ALL
+
+		-- Posts boosted by remote accounts
+		SELECT * FROM (
+			SELECT act.id, ra_author.username, ra_author.domain, ra_author.actor_uri,
+				COALESCE(act.object_uri, ''), COALESCE(act.object_url, ''), 1,
+				act.raw_json, b.created_at,
+				COALESCE(act.reply_count, 0), COALESCE(act.like_count, 0), COALESCE(act.boost_count, 0),
+				'@' || ra_booster.username || '@' || ra_booster.domain
+			FROM boosts b INDEXED BY idx_boosts_remote_timeline
+			INNER JOIN remote_accounts ra_booster ON ra_booster.id = b.remote_account_id
+			INNER JOIN activities act ON act.object_uri = b.object_uri AND act.activity_type = 'Create'
+			INNER JOIN remote_accounts ra_author ON ra_author.actor_uri = act.actor_uri
+			WHERE b.remote_account_id IS NOT NULL AND b.remote_account_id != ''
+			AND b.object_uri IS NOT NULL AND b.object_uri != ''
+			ORDER BY b.created_at DESC LIMIT ?1
+		)
+	)
+	ORDER BY created_at DESC LIMIT ?1`
+
+// timelineMaxFetchFactor caps how far the timeline readers widen their query to fill
+// a page after removing duplicates (a post boosted by several accounts shows up
+// once per boost).
+const timelineMaxFetchFactor = 8
 
 // ReadHomeTimelinePosts returns a unified home timeline combining local and remote posts.
 // Uses 2 UNION ALL queries (non-boost + boost) for efficient SQL-level sorting.
 func (db *DB) ReadHomeTimelinePosts(accountId uuid.UUID, limit int) (error, *[]domain.HomePost) {
 	var posts []domain.HomePost
+	if limit <= 0 {
+		return nil, &posts
+	}
 	aid := accountId.String()
 
 	// scanRows processes rows from either the non-boost or boost query into HomePosts.
@@ -1583,54 +1598,62 @@ func (db *DB) ReadHomeTimelinePosts(accountId uuid.UUID, limit int) (error, *[]d
 		return rows.Err()
 	}
 
-	// Query A: Non-boost posts (local + remote followed + relay)
-	// Params: accountId x3 (local notes user_id, follows account_id x2), limit
-	nonBoostRows, err := db.db.Query(sqlSelectHomeNonBoostPosts, aid, aid, aid, limit)
-	if err != nil {
-		return err, nil
-	}
-	if err := scanRows(nonBoostRows); err != nil {
-		return err, &posts
-	}
+	// Query A: posts without boosts, Query B: boosts. A post boosted by several
+	// accounts appears once per boost; widen the window until a full page of
+	// distinct posts is found or both queries run dry.
+	fetch := limit
+	for {
+		posts = posts[:0]
+		rowsA, err := db.db.Query(sqlSelectHomeNonBoostPosts, aid, fetch)
+		if err != nil {
+			return err, nil
+		}
+		if err := scanRows(rowsA); err != nil {
+			return err, &posts
+		}
+		countA := len(posts)
 
-	// Query B: Boost posts (boosted local + boosted remote local boosters + boosted remote remote boosters)
-	// Params: accountId x7 (own boosts x2, followed local boosts, own remote boosts, followed remote boosts, followed remote booster, limit)
-	boostRows, err := db.db.Query(sqlSelectHomeBoostPosts, aid, aid, aid, aid, aid, aid, limit)
-	if err != nil {
-		return err, &posts
-	}
-	if err := scanRows(boostRows); err != nil {
-		return err, &posts
-	}
+		rowsB, err := db.db.Query(sqlSelectHomeBoostPosts, aid, fetch)
+		if err != nil {
+			return err, &posts
+		}
+		if err := scanRows(rowsB); err != nil {
+			return err, &posts
+		}
+		countB := len(posts) - countA
 
-	// Deduplicate posts - prefer non-boosted version (original) over boosted
-	seen := make(map[uuid.UUID]int) // maps ID to index in posts slice
-	var dedupedPosts []domain.HomePost
+		deduped := dedupeHomePosts(posts)
+		exhausted := countA < fetch && countB < fetch
+		if len(deduped) >= limit || exhausted || fetch >= limit*timelineMaxFetchFactor {
+			// Sort combined posts by time (newest first)
+			sort.SliceStable(deduped, func(i, j int) bool {
+				return deduped[i].Time.After(deduped[j].Time)
+			})
+			if len(deduped) > limit {
+				deduped = deduped[:limit]
+			}
+			return nil, &deduped
+		}
+		fetch *= 2
+	}
+}
+
+// dedupeHomePosts keeps one entry per post, preferring the original over a boost.
+func dedupeHomePosts(posts []domain.HomePost) []domain.HomePost {
+	seen := make(map[uuid.UUID]int, len(posts)) // maps ID to index in result
+	deduped := make([]domain.HomePost, 0, len(posts))
 	for _, post := range posts {
 		if existingIdx, exists := seen[post.ID]; exists {
 			// If the new post is the original (no BoostedBy) and existing is boosted, replace
-			if post.BoostedBy == "" && dedupedPosts[existingIdx].BoostedBy != "" {
-				dedupedPosts[existingIdx] = post
+			if post.BoostedBy == "" && deduped[existingIdx].BoostedBy != "" {
+				deduped[existingIdx] = post
 			}
-			// Otherwise keep the existing one
-		} else {
-			seen[post.ID] = len(dedupedPosts)
-			dedupedPosts = append(dedupedPosts, post)
+			continue
 		}
+		seen[post.ID] = len(deduped)
+		deduped = append(deduped, post)
 	}
-	posts = dedupedPosts
-
-	// Sort combined posts by time (newest first)
-	sort.Slice(posts, func(i, j int) bool {
-		return posts[i].Time.After(posts[j].Time)
-	})
-
-	// Limit to requested amount
-	if len(posts) > limit {
-		posts = posts[:limit]
-	}
-
-	return nil, &posts
+	return deduped
 }
 
 // extractContentFromJSON extracts content from ActivityPub Create activity JSON
@@ -4727,147 +4750,33 @@ func (db *DB) UpdateServerMessage(message string, enabled bool, webEnabled bool)
 // ReadGlobalTimelinePosts returns posts for the global timeline (local notes + remote activities)
 // excluding replies. Uses UNION ALL for efficient SQL-level sorting and pagination.
 func (db *DB) ReadGlobalTimelinePosts(limit, offset int) (error, *[]domain.GlobalTimelinePost) {
-	// Use UNION ALL to combine local, remote, and boosted posts with SQL-level sorting and pagination.
-	// Each branch has its own ORDER BY/LIMIT to avoid full table scans — per-branch limit is
-	// (limit + offset) which guarantees identical results to an unlimited UNION ALL.
-	branchLimit := limit + offset
-	rows, err := db.db.Query(`
-		SELECT
-			id, username, user_domain, profile_url, object_uri, object_url,
-			is_remote, message, created_at, reply_count, like_count, boost_count, boosted_by
-		FROM (
-			-- Local posts (excluding replies)
-			SELECT * FROM (
-				SELECT
-					n.id as id,
-					a.username as username,
-					'' as user_domain,
-					'/u/' || a.username as profile_url,
-					COALESCE(n.object_uri, '') as object_uri,
-					'' as object_url,
-					0 as is_remote,
-					n.message as message,
-					n.created_at as created_at,
-					COALESCE(n.reply_count, 0) as reply_count,
-					COALESCE(n.like_count, 0) as like_count,
-					COALESCE(n.boost_count, 0) as boost_count,
-					'' as boosted_by
-				FROM notes n
-				INNER JOIN accounts a ON a.id = n.user_id
-				WHERE (n.in_reply_to_uri IS NULL OR n.in_reply_to_uri = '')
-				ORDER BY n.created_at DESC LIMIT ?
-			)
+	if limit <= 0 || offset < 0 {
+		return nil, &[]domain.GlobalTimelinePost{}
+	}
+	// Offset counts distinct posts. A post boosted by several accounts appears
+	// once per boost, so widen the window until the page is filled or the
+	// timeline runs dry.
+	want := limit + offset
+	fetch := want
+	for {
+		posts, rawCount, err := db.queryGlobalTimeline(fetch)
+		if err != nil {
+			return err, nil
+		}
+		deduped := dedupeGlobalPosts(posts)
+		if len(deduped) >= want || rawCount < fetch || fetch >= want*timelineMaxFetchFactor {
+			page := deduped[min(offset, len(deduped)):min(want, len(deduped))]
+			return nil, &page
+		}
+		fetch *= 2
+	}
+}
 
-			UNION ALL
-
-			-- Remote posts (excluding replies, using indexed in_reply_to column)
-			SELECT * FROM (
-				SELECT
-					act.id as id,
-					ra.username as username,
-					ra.domain as user_domain,
-					ra.actor_uri as profile_url,
-					COALESCE(act.object_uri, '') as object_uri,
-					COALESCE(act.object_url, '') as object_url,
-					1 as is_remote,
-					act.raw_json as message,
-					act.created_at as created_at,
-					COALESCE(act.reply_count, 0) as reply_count,
-					COALESCE(act.like_count, 0) as like_count,
-					COALESCE(act.boost_count, 0) as boost_count,
-					'' as boosted_by
-				FROM activities act
-				INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
-				WHERE act.activity_type = 'Create'
-				AND act.local = 0
-				AND (act.in_reply_to IS NULL OR act.in_reply_to = '')
-				ORDER BY act.created_at DESC LIMIT ?
-			)
-
-			UNION ALL
-
-			-- Boosted local posts (show who boosted them)
-			SELECT * FROM (
-				SELECT
-					n.id as id,
-					a.username as username,
-					'' as user_domain,
-					'/u/' || a.username as profile_url,
-					COALESCE(n.object_uri, '') as object_uri,
-					'' as object_url,
-					0 as is_remote,
-					n.message as message,
-					b.created_at as created_at,
-					COALESCE(n.reply_count, 0) as reply_count,
-					COALESCE(n.like_count, 0) as like_count,
-					COALESCE(n.boost_count, 0) as boost_count,
-					'@' || booster.username as boosted_by
-				FROM boosts b
-				INNER JOIN accounts booster ON booster.id = b.account_id
-				INNER JOIN notes n ON n.id = b.note_id
-				INNER JOIN accounts a ON a.id = n.user_id
-				WHERE b.account_id != n.user_id
-				ORDER BY b.created_at DESC LIMIT ?
-			)
-
-			UNION ALL
-
-			-- Boosted remote posts (show who boosted them - local boosters)
-			SELECT * FROM (
-				SELECT
-					act.id as id,
-					ra.username as username,
-					ra.domain as user_domain,
-					ra.actor_uri as profile_url,
-					COALESCE(act.object_uri, '') as object_uri,
-					COALESCE(act.object_url, '') as object_url,
-					1 as is_remote,
-					act.raw_json as message,
-					b.created_at as created_at,
-					COALESCE(act.reply_count, 0) as reply_count,
-					COALESCE(act.like_count, 0) as like_count,
-					COALESCE(act.boost_count, 0) as boost_count,
-					'@' || booster.username as boosted_by
-				FROM boosts b
-				INNER JOIN accounts booster ON booster.id = b.account_id
-				INNER JOIN activities act ON act.object_uri = b.object_uri
-				INNER JOIN remote_accounts ra ON ra.actor_uri = act.actor_uri
-				WHERE b.object_uri IS NOT NULL AND b.object_uri != ''
-				AND (b.account_id IS NOT NULL AND b.account_id != '')
-				ORDER BY b.created_at DESC LIMIT ?
-			)
-
-			UNION ALL
-
-			-- Boosted remote posts (show who boosted them - remote boosters)
-			SELECT * FROM (
-				SELECT
-					act.id as id,
-					ra_author.username as username,
-					ra_author.domain as user_domain,
-					ra_author.actor_uri as profile_url,
-					COALESCE(act.object_uri, '') as object_uri,
-					COALESCE(act.object_url, '') as object_url,
-					1 as is_remote,
-					act.raw_json as message,
-					b.created_at as created_at,
-					COALESCE(act.reply_count, 0) as reply_count,
-					COALESCE(act.like_count, 0) as like_count,
-					COALESCE(act.boost_count, 0) as boost_count,
-					'@' || ra_booster.username || '@' || ra_booster.domain as boosted_by
-				FROM boosts b
-				INNER JOIN remote_accounts ra_booster ON ra_booster.id = b.remote_account_id
-				INNER JOIN activities act ON act.object_uri = b.object_uri
-				INNER JOIN remote_accounts ra_author ON ra_author.actor_uri = act.actor_uri
-				WHERE b.remote_account_id IS NOT NULL AND b.remote_account_id != ''
-				AND b.object_uri IS NOT NULL AND b.object_uri != ''
-				ORDER BY b.created_at DESC LIMIT ?
-			)
-		) combined
-		ORDER BY created_at DESC
-		LIMIT ? OFFSET ?`, branchLimit, branchLimit, branchLimit, branchLimit, branchLimit, limit, offset)
+// queryGlobalTimeline returns the newest n global timeline rows (with duplicates).
+func (db *DB) queryGlobalTimeline(n int) ([]domain.GlobalTimelinePost, int, error) {
+	rows, err := db.db.Query(sqlSelectGlobalTimelinePosts, n)
 	if err != nil {
-		return err, nil
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -4882,7 +4791,7 @@ func (db *DB) ReadGlobalTimelinePosts(limit, offset int) (error, *[]domain.Globa
 			&post.ReplyCount, &post.LikeCount, &post.BoostCount, &post.BoostedBy,
 		)
 		if err != nil {
-			return err, &posts
+			return nil, 0, err
 		}
 		post.IsRemote = isRemoteInt == 1
 		post.CreatedAt, _ = parseTimestamp(createdAtStr)
@@ -4907,28 +4816,29 @@ func (db *DB) ReadGlobalTimelinePosts(limit, offset int) (error, *[]domain.Globa
 		posts = append(posts, post)
 	}
 
-	if err = rows.Err(); err != nil {
-		return err, &posts
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
+	return posts, len(posts), nil
+}
 
-	// Deduplicate posts - prefer boosted version over non-boosted (original)
-	// This ensures that when you boost a post, it shows with the boost indicator
-	seen := make(map[string]int) // maps NoteId to index in posts slice
-	var dedupedPosts []domain.GlobalTimelinePost
+// dedupeGlobalPosts keeps one entry per post, preferring a boosted version over
+// the original so a boost shows who boosted it.
+func dedupeGlobalPosts(posts []domain.GlobalTimelinePost) []domain.GlobalTimelinePost {
+	seen := make(map[string]int, len(posts)) // maps NoteId to index in result
+	deduped := make([]domain.GlobalTimelinePost, 0, len(posts))
 	for _, post := range posts {
 		if existingIdx, exists := seen[post.NoteId]; exists {
 			// If the new post is boosted and existing is not, replace with boosted version
-			if post.BoostedBy != "" && dedupedPosts[existingIdx].BoostedBy == "" {
-				dedupedPosts[existingIdx] = post
+			if post.BoostedBy != "" && deduped[existingIdx].BoostedBy == "" {
+				deduped[existingIdx] = post
 			}
-			// Otherwise keep the existing one (first boosted version wins)
-		} else {
-			seen[post.NoteId] = len(dedupedPosts)
-			dedupedPosts = append(dedupedPosts, post)
+			continue
 		}
+		seen[post.NoteId] = len(deduped)
+		deduped = append(deduped, post)
 	}
-
-	return nil, &dedupedPosts
+	return deduped
 }
 
 // CountGlobalTimelinePosts returns the total count of posts in the global timeline
@@ -4940,7 +4850,7 @@ func (db *DB) CountGlobalTimelinePosts() (int, error) {
 		SELECT
 			(SELECT COUNT(*) FROM notes WHERE (in_reply_to_uri IS NULL OR in_reply_to_uri = ''))
 			+
-			(SELECT COUNT(*) FROM activities WHERE activity_type = 'Create' AND local = 0 AND (in_reply_to IS NULL OR in_reply_to = ''))
+			(SELECT COUNT(*) FROM activities act INDEXED BY idx_activities_timeline_top WHERE ` + sqlTopLevelRemoteCreate + `)
 	`).Scan(&count)
 	if err != nil {
 		return 0, err
@@ -5198,7 +5108,9 @@ func sanitizeFTSQuery(query string) string {
 	var parts []string
 	for _, token := range tokens {
 		token = strings.TrimSpace(token)
-		if token == "" {
+		// A one-letter prefix ("a"*) matches a large part of the index and is
+		// not indexed (prefix='2 3'); skip it.
+		if utf8.RuneCountInString(token) < 2 {
 			continue
 		}
 		// Wrap in quotes and add wildcard for prefix matching
@@ -5210,36 +5122,53 @@ func sanitizeFTSQuery(query string) string {
 // SearchPosts searches the FTS5 index for posts matching the query.
 // The FTS5 table only stores content+author. Metadata comes from the lookup table,
 // and object_uri/object_url are loaded from the source tables (notes/activities).
+// searchRankWindow is how many of the newest matches are ranked by relevance.
+// Ranking every match is what made common words slow: bm25 has to read the
+// position lists of all of them (63,000 for "the" on a large instance).
+const searchRankWindow = 500
+
+// sqlSearchPosts ranks the newest ?2 matches with bm25, keeps the best ?3 and
+// only then builds snippets and joins the lookup data for those rows.
+// ?1 = FTS5 query.
+const sqlSearchPosts = `
+	SELECT
+		l.source_id,
+		l.source_type,
+		f.author,
+		snippet(posts_fts, 0, '<<', '>>', '...', 32),
+		l.created_at,
+		CASE l.source_type
+			WHEN 'note' THEN COALESCE(n.object_uri, '')
+			WHEN 'activity' THEN COALESCE(a.object_uri, '')
+			ELSE ''
+		END,
+		CASE l.source_type
+			WHEN 'activity' THEN COALESCE(a.object_url, '')
+			ELSE ''
+		END
+	FROM (
+		SELECT rid, score FROM (
+			SELECT rowid AS rid, rank AS score FROM posts_fts
+			WHERE posts_fts MATCH ?1
+			ORDER BY rowid DESC LIMIT ?2
+		)
+		ORDER BY score LIMIT ?3
+	) best
+	JOIN posts_fts f ON f.rowid = best.rid AND f.posts_fts MATCH ?1
+	JOIN posts_fts_lookup l ON l.fts_rowid = best.rid
+	LEFT JOIN notes n ON l.source_type = 'note' AND l.source_id = n.id
+	LEFT JOIN activities a ON l.source_type = 'activity' AND l.source_id = a.id
+	ORDER BY best.score, l.created_at DESC`
+
+// SearchPosts runs a full-text search. Results are the best matches among the
+// newest searchRankWindow matching posts.
 func (db *DB) SearchPosts(query string, maxResults int) (error, []domain.SearchResult) {
 	ftsQuery := sanitizeFTSQuery(query)
 	if ftsQuery == "" {
 		return nil, nil
 	}
 
-	rows, err := db.db.Query(`
-		SELECT
-			l.source_id,
-			l.source_type,
-			f.author,
-			snippet(posts_fts, 0, '<<', '>>', '...', 32),
-			l.created_at,
-			CASE l.source_type
-				WHEN 'note' THEN COALESCE(n.object_uri, '')
-				WHEN 'activity' THEN COALESCE(a.object_uri, '')
-				ELSE ''
-			END,
-			CASE l.source_type
-				WHEN 'activity' THEN COALESCE(a.object_url, '')
-				ELSE ''
-			END
-		FROM posts_fts f
-		JOIN posts_fts_lookup l ON l.fts_rowid = f.rowid
-		LEFT JOIN notes n ON l.source_type = 'note' AND l.source_id = n.id
-		LEFT JOIN activities a ON l.source_type = 'activity' AND l.source_id = a.id
-		WHERE posts_fts MATCH ?
-		ORDER BY rank, l.created_at DESC
-		LIMIT ?
-	`, ftsQuery, maxResults)
+	rows, err := db.db.Query(sqlSearchPosts, ftsQuery, searchRankWindow, maxResults)
 	if err != nil {
 		return fmt.Errorf("FTS5 search failed: %w", err), nil
 	}

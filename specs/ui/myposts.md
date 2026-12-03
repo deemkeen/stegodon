@@ -269,6 +269,9 @@ func deleteNoteCmd(noteId uuid.UUID) tea.Cmd {
 
 ```go
 case common.ActivateViewMsg:
+    if !msg.For(common.ViewMyPosts) {
+        return m, nil // Addressed to another view
+    }
     // Reset state when view becomes active
     m.Selected = 0
     m.Offset = 0

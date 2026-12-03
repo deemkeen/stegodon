@@ -41,12 +41,29 @@ type AppConfig struct {
 		AllowPrivateNetworks bool   `yaml:"allowPrivateNetworks"`
 		LogFormat            string `yaml:"logFormat"` // text (default) or json
 		LogLevel             string `yaml:"logLevel"`  // debug, info (default), warn, error
+		// RelayRetentionDays: relay posts nobody here interacted with are removed
+		// after this many days (0 = keep forever).
+		RelayRetentionDays int `yaml:"relayRetentionDays"`
+		// ActivityRetentionDays: processed log activities (Delete, Undo, Update,
+		// Like, ...) are removed after this many days (0 = keep forever).
+		ActivityRetentionDays int `yaml:"activityRetentionDays"`
 	}
 }
+
+// Retention defaults, used when neither the config file nor the environment
+// sets a value.
+const (
+	DefaultRelayRetentionDays    = 30
+	DefaultActivityRetentionDays = 7
+)
 
 func ReadConf() (*AppConfig, error) {
 
 	c := &AppConfig{}
+	// Defaults for settings that existing config files do not contain yet
+	// (yaml.Unmarshal only overwrites keys that are present).
+	c.Conf.RelayRetentionDays = DefaultRelayRetentionDays
+	c.Conf.ActivityRetentionDays = DefaultActivityRetentionDays
 
 	// Try to resolve config file path (local first, then user dir)
 	configPath := ResolveFilePath(ConfigFileName)
@@ -98,6 +115,8 @@ func ReadConf() (*AppConfig, error) {
 	envAllowPrivate := os.Getenv("STEGODON_ALLOW_PRIVATE_NETWORKS")
 	envLogFormat := os.Getenv("STEGODON_LOG_FORMAT")
 	envLogLevel := os.Getenv("STEGODON_LOG_LEVEL")
+	envRelayRetention := os.Getenv("STEGODON_RELAY_RETENTION_DAYS")
+	envActivityRetention := os.Getenv("STEGODON_ACTIVITY_RETENTION_DAYS")
 
 	if envHost != "" {
 		c.Conf.Host = envHost
@@ -171,6 +190,9 @@ func ReadConf() (*AppConfig, error) {
 		}
 	}
 
+	c.Conf.RelayRetentionDays = parseRetentionDays("STEGODON_RELAY_RETENTION_DAYS", envRelayRetention, c.Conf.RelayRetentionDays)
+	c.Conf.ActivityRetentionDays = parseRetentionDays("STEGODON_ACTIVITY_RETENTION_DAYS", envActivityRetention, c.Conf.ActivityRetentionDays)
+
 	if envMaxChars != "" {
 		v, err := strconv.Atoi(envMaxChars)
 		if err != nil {
@@ -224,4 +246,19 @@ func ReadConf() (*AppConfig, error) {
 	}
 
 	return c, nil
+}
+
+// parseRetentionDays applies an environment override to a retention setting.
+// 0 disables the cleanup; negative values are treated as 0.
+func parseRetentionDays(name, env string, current int) int {
+	v := current
+	if env != "" {
+		parsed, err := strconv.Atoi(env)
+		if err != nil {
+			slog.Warn("Error parsing retention setting", "setting", name, "error", err)
+		} else {
+			v = parsed
+		}
+	}
+	return max(v, 0)
 }

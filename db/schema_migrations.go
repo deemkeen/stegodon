@@ -36,6 +36,7 @@ const (
 	migrationBackfillActivitiesInReplyTo = "0009_backfill_activities_in_reply_to"
 	migrationBackfillActivitiesObjectURL = "0010_backfill_activities_object_url"
 	migrationBackfillActivitiesObjectURI = "0011_backfill_activities_object_uri"
+	migrationIncrementalVacuum           = "0012_incremental_vacuum"
 )
 
 type execQuerier interface {
@@ -161,4 +162,12 @@ func (db *DB) RunStartupMigrations() {
 	db.CleanupExpiredIPBans()
 
 	slog.Info("Database migrations complete")
+}
+
+// EnableIncrementalVacuum rewrites the database file once so that space freed
+// by deletions can be returned with ReclaimFreePages (see enableIncrementalVacuum).
+func (db *DB) EnableIncrementalVacuum() {
+	if err := db.runOnce(migrationIncrementalVacuum, db.enableIncrementalVacuum); err != nil {
+		slog.Warn("Could not enable incremental vacuum, will retry on next start", "error", err)
+	}
 }

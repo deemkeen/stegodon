@@ -494,10 +494,16 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case common.DeactivateViewMsg:
+		if !msg.For(common.ViewThread) {
+			return m, nil
+		}
 		m.isActive = false
 		return m, nil
 
 	case common.ActivateViewMsg:
+		if !msg.For(common.ViewThread) {
+			return m, nil
+		}
 		m.isActive = true
 		// Note: Thread loading is already started by ViewThreadMsg, so we don't need to reload here
 		// Only reload if we somehow got back to this view with stale data

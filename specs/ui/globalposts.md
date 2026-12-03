@@ -13,7 +13,7 @@ The GlobalPosts view shows a unified timeline of all public content:
 
 This view is only available when `STEGODON_SHOW_GLOBAL=true` is set.
 
-Posts are sorted in reverse chronological order with automatic refresh every 30 seconds.
+Posts are sorted in reverse chronological order with automatic refresh every 10 seconds (`TimelineRefreshSeconds`) while the view is open. The view loads its posts only when it is opened (`ActivateViewMsg{View: ViewGlobal}`), not at login, and stops refreshing when the user leaves it (`DeactivateViewMsg{View: ViewGlobal}`).
 
 ---
 
@@ -28,7 +28,8 @@ type Model struct {
     Width              int
     Height             int
     isActive           bool             // Track if view is visible
-    tickerRunning      bool             // Prevents multiple ticker chains
+    tickerRunning      bool             // A refresh tick is pending or its load is in flight (one chain at a time)
+    tickGen            int              // Bumped on (de)activation; stale ticks are dropped
     showingURL         bool             // Toggle between content and URL display
     showingEngagement  bool             // Toggle engagement info display
     engagementLikers   []string         // Users who liked selected post
@@ -314,13 +315,13 @@ case "enter":
 The timeline auto-refreshes while active:
 
 ```go
-const TimelineRefreshSeconds = 30
+const TimelineRefreshSeconds = 10
 
-type refreshTickMsg struct{}
+type refreshTickMsg struct{ gen int }
 
-func tickRefresh() tea.Cmd {
+func tickRefresh(gen int) tea.Cmd {
     return tea.Tick(TimelineRefreshSeconds * time.Second, func(t time.Time) tea.Msg {
-        return refreshTickMsg{}
+        return refreshTickMsg{gen: gen}
     })
 }
 ```
@@ -328,18 +329,36 @@ func tickRefresh() tea.Cmd {
 ### Ticker Lifecycle
 
 ```go
-case refreshTickMsg:
-    if m.isActive {
-        return m, loadGlobalPosts()
+case common.ActivateViewMsg:
+    if !msg.For(common.ViewGlobal) {
+        return m, nil
     }
+    m.isActive = true
+    m.tickGen++  // Drop ticks pending from an earlier activation
+    // ... load posts, or start the ticker if posts are already loaded
+
+case common.DeactivateViewMsg:
+    if !msg.For(common.ViewGlobal) {
+        return m, nil
+    }
+    m.isActive = false
+    m.tickerRunning = false
+    m.tickGen++
     return m, nil
+
+case refreshTickMsg:
+    if !m.isActive || msg.gen != m.tickGen {
+        return m, nil  // Inactive or stale tick
+    }
+    m.tickerRunning = false  // Tick consumed; postsLoadedMsg schedules the next
+    return m, loadGlobalPosts()
 
 case postsLoadedMsg:
     m.Posts = msg.posts
     // Only start ticker if active AND no ticker already running
     if m.isActive && !m.tickerRunning {
         m.tickerRunning = true
-        return m, tickRefresh()
+        return m, tickRefresh(m.tickGen)
     }
     return m, nil
 ```

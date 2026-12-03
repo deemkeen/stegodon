@@ -83,7 +83,11 @@ environment:
   - STEGODON_SSLDOMAIN=yourdomain.com
   - STEGODON_SINGLE=true
   - STEGODON_CLOSED=true
+  - STEGODON_RELAY_RETENTION_DAYS=30     # delete relay posts nobody interacted with after N days (0 = keep forever)
+  - STEGODON_ACTIVITY_RETENTION_DAYS=7   # delete processed remote log activities after N days (0 = keep forever)
 ```
+
+See [README.md](README.md#configuration) for all environment variables.
 
 ### Data Persistence
 
@@ -103,6 +107,8 @@ docker run --rm -v stegodon-data:/data -v $(pwd):/backup alpine tar czf /backup/
 ```bash
 docker run --rm -v stegodon-data:/data -v $(pwd):/backup alpine tar xzf /backup/stegodon-backup.tar.gz -C /data
 ```
+
+**First start after upgrading:** stegodon rewrites the database once with a full `VACUUM` (migration `0012_incremental_vacuum`) so that space freed by the retention cleanup can be returned to the disk later. Make sure the volume has free space of about the size of `database.db`. The rewrite blocks startup and can take a few minutes on large databases (the health check allows a 10-minute start period); watch `docker-compose logs -f stegodon` for "Database file rewritten" instead of restarting it. If it fails (for example for lack of disk space), it is retried on the next start.
 
 ## ActivityPub Federation with Docker
 
@@ -301,7 +307,7 @@ docker-compose up -d
 The Dockerfile includes a health check that pings the RSS feed endpoint every 30 seconds:
 
 ```dockerfile
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
     CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9999/feed || exit 1
 ```
 

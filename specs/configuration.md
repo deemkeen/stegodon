@@ -30,6 +30,10 @@ type AppConfig struct {
         WithJournald    bool   `yaml:"withJournald"`
         WithPprof       bool   `yaml:"withPprof"`
         MaxChars        int    `yaml:"maxChars"`
+        // ... (showGlobal, sshOnly, showTos, idleTimeout, trustedProxies,
+        //      allowPrivateNetworks, logFormat, logLevel)
+        RelayRetentionDays    int `yaml:"relayRetentionDays"`
+        ActivityRetentionDays int `yaml:"activityRetentionDays"`
     }
 }
 ```
@@ -60,6 +64,15 @@ type AppConfig struct {
 | Option | YAML Key | Env Variable | Default | Description |
 |--------|----------|--------------|---------|-------------|
 | Max Characters | `maxChars` | `STEGODON_MAX_CHARS` | `150` | Maximum visible characters per note (1-300) |
+
+### Storage Retention
+
+| Option | YAML Key | Env Variable | Default | Description |
+|--------|----------|--------------|---------|-------------|
+| Relay Retention | `relayRetentionDays` | `STEGODON_RELAY_RETENTION_DAYS` | `30` | Delete relay posts nobody here interacted with after N days (`0` = keep forever) |
+| Activity Retention | `activityRetentionDays` | `STEGODON_ACTIVITY_RETENTION_DAYS` | `7` | Delete processed remote log activities (Delete, Undo, Update, Like, Announce, ...) after N days (`0` = keep forever) |
+
+The defaults (`util.DefaultRelayRetentionDays`, `util.DefaultActivityRetentionDays`) are set before the YAML is parsed, so config files without these keys still get them. The cleanup runs at startup and every 6 hours (see [DATABASE.md](../DATABASE.md#retention)).
 
 ### Server Info
 
@@ -99,6 +112,10 @@ conf:
   single: false
   closed: false
   maxChars: 150
+  showGlobal: false
+  showTos: false
+  relayRetentionDays: 30
+  activityRetentionDays: 7
 ```
 
 ### Production Example
@@ -165,6 +182,8 @@ export STEGODON_NODE_DESCRIPTION="My stegodon instance"
 export STEGODON_SSHPORT="23232"
 export STEGODON_HTTPPORT="9999"
 export STEGODON_MAX_CHARS="200"  # Note character limit (1-300)
+export STEGODON_RELAY_RETENTION_DAYS="30"    # 0 = keep relay posts forever
+export STEGODON_ACTIVITY_RETENTION_DAYS="7"  # 0 = keep log activities forever
 ```
 
 Parse errors are logged but don't prevent startup:
@@ -188,6 +207,10 @@ if v > 300 {
 ```
 
 Values outside 1-300 are clamped to valid range.
+
+### Retention Validation
+
+`STEGODON_RELAY_RETENTION_DAYS` and `STEGODON_ACTIVITY_RETENTION_DAYS` go through `parseRetentionDays`: a parse error is logged and keeps the YAML/default value, negative values become `0` (cleanup disabled).
 
 ### Boolean Variables
 
@@ -214,6 +237,8 @@ util.ReadConf()
     │       ├── Check ./config.yaml
     │       └── Check ~/.config/stegodon/config.yaml
     │
+    ├── Set retention defaults (30 / 7 days)
+    │
     ├── Read config file
     │       ├── If exists: parse YAML
     │       └── If not: use embedded defaults, create user config
@@ -229,6 +254,8 @@ util.ReadConf()
             ├── STEGODON_NODE_DESCRIPTION
             ├── STEGODON_WITH_JOURNALD
             ├── STEGODON_WITH_PPROF
+            ├── STEGODON_RELAY_RETENTION_DAYS (negative → 0)
+            ├── STEGODON_ACTIVITY_RETENTION_DAYS (negative → 0)
             └── STEGODON_MAX_CHARS (with 1-300 validation)
 ```
 

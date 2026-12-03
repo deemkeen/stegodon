@@ -181,9 +181,12 @@ func (m MainModel) Init() tea.Cmd {
 	// Load my posts list on startup
 	cmds = append(cmds, m.myPostsModel.Init())
 
-	// Load home timeline on startup (shown in right panel)
-	// Also activates notifications model to start badge refresh
-	cmds = append(cmds, func() tea.Msg { return common.ActivateViewMsg{} })
+	// Load home timeline on startup (shown in right panel) and start the
+	// notifications badge refresh. Other timelines load when they are opened.
+	cmds = append(cmds,
+		func() tea.Msg { return common.ActivateViewMsg{View: common.ViewHome} },
+		func() tea.Msg { return common.ActivateViewMsg{View: common.ViewNotifications} },
+	)
 
 	if m.account.FirstTimeLogin == domain.TRUE {
 		if m.config.Conf.ShowTos {
@@ -408,7 +411,10 @@ func (m MainModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Notifications view doesn't show timeline
 				if oldTimelineVisible {
 					// Timeline becoming hidden, deactivate it
-					cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{} })
+					cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{View: common.ViewHome} })
+				}
+				if oldState == common.GlobalPostsView {
+					cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{View: common.ViewGlobal} })
 				}
 
 				// Deactivate accountsettings if we were in it (stops avatar polling)
@@ -493,10 +499,14 @@ func (m MainModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			if oldTimelineVisible && !newTimelineVisible {
 				// Timeline becoming hidden, deactivate it
-				cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{} })
+				cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{View: common.ViewHome} })
 			} else if !oldTimelineVisible && newTimelineVisible {
 				// Timeline becoming visible, activate it
-				cmds = append(cmds, func() tea.Msg { return common.ActivateViewMsg{} })
+				cmds = append(cmds, func() tea.Msg { return common.ActivateViewMsg{View: common.ViewHome} })
+			}
+			// Stop the global timeline's refresh when leaving it
+			if oldState == common.GlobalPostsView && m.state != common.GlobalPostsView {
+				cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{View: common.ViewGlobal} })
 			}
 
 			// Manage accountsettings activation based on visibility (for avatar polling)
@@ -595,10 +605,14 @@ func (m MainModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			if oldTimelineVisible && !newTimelineVisible {
 				// Timeline becoming hidden, deactivate it
-				cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{} })
+				cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{View: common.ViewHome} })
 			} else if !oldTimelineVisible && newTimelineVisible {
 				// Timeline becoming visible, activate it
-				cmds = append(cmds, func() tea.Msg { return common.ActivateViewMsg{} })
+				cmds = append(cmds, func() tea.Msg { return common.ActivateViewMsg{View: common.ViewHome} })
+			}
+			// Stop the global timeline's refresh when leaving it
+			if oldState == common.GlobalPostsView && m.state != common.GlobalPostsView {
+				cmds = append(cmds, func() tea.Msg { return common.DeactivateViewMsg{View: common.ViewGlobal} })
 			}
 
 			// Manage accountsettings activation based on visibility (for avatar polling)
@@ -653,7 +667,8 @@ func (m MainModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// This is more efficient than routing ALL messages to ALL models
 	switch msg.(type) {
 	case common.ActivateViewMsg, common.DeactivateViewMsg:
-		// Activation/deactivation messages go to home timeline, myposts, globalposts, and notifications models
+		// Activation/deactivation messages go to home timeline, myposts, globalposts, and notifications models.
+		// Each model only reacts to messages addressed to it (msg.For).
 		// Note: accountsettings uses its own specific messages to avoid conflicts
 		m.homeTimelineModel, cmd = m.homeTimelineModel.Update(msg)
 		cmds = append(cmds, cmd)
@@ -1225,13 +1240,13 @@ func getViewInitCmd(state common.SessionState, m *MainModel) tea.Cmd {
 		return m.createModel.Init()
 	case common.HomeTimelineView:
 		// Timeline Init() returns nil now, just send activation message
-		return func() tea.Msg { return common.ActivateViewMsg{} }
+		return func() tea.Msg { return common.ActivateViewMsg{View: common.ViewHome} }
 	case common.MyPostsView:
 		// Send activation message to reset scroll and reload data
-		return func() tea.Msg { return common.ActivateViewMsg{} }
+		return func() tea.Msg { return common.ActivateViewMsg{View: common.ViewMyPosts} }
 	case common.GlobalPostsView:
 		// Send activation message to reset scroll and reload data
-		return func() tea.Msg { return common.ActivateViewMsg{} }
+		return func() tea.Msg { return common.ActivateViewMsg{View: common.ViewGlobal} }
 	case common.FollowersView:
 		return m.followersModel.Init()
 	case common.FollowingView:
@@ -1244,10 +1259,10 @@ func getViewInitCmd(state common.SessionState, m *MainModel) tea.Cmd {
 		return m.relayModel.Init()
 	case common.ThreadView:
 		// Thread view activation message
-		return func() tea.Msg { return common.ActivateViewMsg{} }
+		return func() tea.Msg { return common.ActivateViewMsg{View: common.ViewThread} }
 	case common.NotificationsView:
 		// Notifications view activation message
-		return func() tea.Msg { return common.ActivateViewMsg{} }
+		return func() tea.Msg { return common.ActivateViewMsg{View: common.ViewNotifications} }
 	default:
 		return nil
 	}

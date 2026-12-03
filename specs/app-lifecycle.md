@@ -23,6 +23,7 @@ type App struct {
     httpServer          *http.Server
     done                chan os.Signal
     stopDeliveryWorker  func()
+    stopRetention       func()
 }
 ```
 
@@ -33,6 +34,7 @@ type App struct {
 | `httpServer` | `*http.Server` | Standard HTTP server |
 | `done` | `chan os.Signal` | Signal channel for shutdown |
 | `stopDeliveryWorker` | `func()` | ActivityPub delivery worker stop function |
+| `stopRetention` | `func()` | Retention worker stop function |
 
 ---
 
@@ -69,6 +71,19 @@ Performs all setup tasks before starting servers.
 | `MigratePerformanceIndexes()` | Creates database indexes | Warning logged, continues |
 
 All migrations are idempotent and safe to run multiple times.
+
+#### 2.1a Retention and Incremental Vacuum
+
+After the migrations, `Initialize()` runs a first retention cleanup and then the one-time switch to incremental vacuum:
+
+```go
+policy := a.retentionPolicy() // RelayDays, ActivityLogDays from config
+database.RunRetention(policy)
+database.EnableIncrementalVacuum() // data migration 0012_incremental_vacuum
+```
+
+- `RunRetention` deletes relay posts nobody interacted with after `relayRetentionDays` (default 30) and remote log activities after `activityRetentionDays` (default 7), then releases freed pages with `PRAGMA incremental_vacuum` (see `db/retention.go`)
+- `EnableIncrementalVacuum` rewrites the database once with a full `VACUUM` to set `auto_vacuum=INCREMENTAL`. It blocks startup while running, needs free disk space about the size of the database and can take minutes on large databases; failures are logged and retried on the next start
 
 #### 2.2 SSH Server Setup
 
@@ -112,6 +127,16 @@ Started only if `WithAp` is enabled:
 ```go
 if conf.Conf.WithAp {
     stopDeliveryWorker = activitypub.StartDeliveryWorker(conf)
+}
+```
+
+#### 3.1a Retention Worker
+
+Started only if a retention rule is enabled (`relayRetentionDays` or `activityRetentionDays` > 0):
+
+```go
+if policy := a.retentionPolicy(); policy.Enabled() {
+    a.stopRetention = startRetentionWorker(policy, retentionInterval) // every 6 hours
 }
 ```
 
@@ -162,8 +187,9 @@ Gracefully stops all components with a 30-second timeout.
 #### Shutdown Order
 
 1. **ActivityPub Delivery Worker** - Stop processing queue
-2. **HTTP Server** - Stop accepting new requests, finish existing
-3. **SSH Server** - Disconnect clients gracefully
+2. **Retention Worker** - Stop the periodic cleanup (waits for a running purge to finish)
+3. **HTTP Server** - Stop accepting new requests, finish existing
+4. **SSH Server** - Disconnect clients gracefully
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -174,10 +200,15 @@ if stopDeliveryWorker != nil {
     stopDeliveryWorker()
 }
 
-// 2. Stop HTTP server
+// 2. Stop retention worker
+if stopRetention != nil {
+    stopRetention()
+}
+
+// 3. Stop HTTP server
 httpServer.Shutdown(ctx)
 
-// 3. Stop SSH server
+// 4. Stop SSH server
 sshServer.Shutdown(ctx)
 ```
 
@@ -202,11 +233,13 @@ main.go
     ├── app.New(conf)
     ├── app.Initialize()
     │       ├── Run migrations
+    │       ├── Retention cleanup + one-time incremental vacuum switch
     │       ├── Create SSH server
     │       └── Create HTTP server
     │
     └── app.Start()
             ├── Start delivery worker (if AP enabled)
+            ├── Start retention worker (if a retention rule is enabled)
             ├── Start SSH server goroutine
             ├── Start HTTP server goroutine
             ├── Wait for signal

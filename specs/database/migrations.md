@@ -8,7 +8,7 @@ This document specifies the database migration system for schema evolution and d
 
 Stegodon uses code-based migrations that run on startup:
 - **Idempotent**: Safe to run multiple times
-- **Non-destructive**: Adds columns/tables without removing data
+- **Non-destructive**: Adds columns/tables without removing data (obsolete indexes are dropped)
 - **Backwards compatible**: Old data continues to work
 - **Data backfills**: Populates denormalized fields
 
@@ -100,9 +100,11 @@ if _, err := tx.Exec(sqlCreateFollowsIndices); err != nil {
 | `activities` | `idx_activities_object_uri` | Deduplication |
 | `activities` | `idx_activities_from_relay` | Relay content filtering |
 | `activities` | `idx_activities_actor_uri` | Actor URI lookups |
-| `activities` | `idx_activities_relay_timeline` | Relay timeline queries (composite, partial) |
+| `activities` | `idx_activities_relay_timeline` | Relay timeline branch, pinned with `INDEXED BY` (composite, partial) |
 | `activities` | `idx_activities_remote_timeline` | Remote followed timeline queries (composite, partial) |
-| `activities` | `idx_activities_global_timeline` | Global timeline queries (composite, partial) |
+| `activities` | `idx_activities_timeline_top` | Top-level remote posts in time order for home/global timelines, pinned with `INDEXED BY` (partial) |
+| `boosts` | `idx_boosts_remote_timeline` | Boosts by remote accounts in time order, pinned with `INDEXED BY` (partial) |
+| `boosts` | `idx_boosts_local_timeline` | Boosts by local accounts in time order, pinned with `INDEXED BY` (partial) |
 | `notes` | `idx_notes_in_reply_to_uri` | Thread queries |
 | `notes` | `idx_notes_user_created` | Per-user timeline ordering |
 | `notes` | `idx_notes_timeline` | Timeline queries (non-reply + time) |
@@ -195,7 +197,7 @@ func (db *DB) backfillActivitiesObjectURI() {
 }
 ```
 
-**Purpose**: Ensures `ReadActivityByObjectURI` always finds existing activities via the fast indexed `object_uri = ?` query, making the slow `LIKE` fallback on `raw_json` unreachable.
+**Purpose**: Ensures `ReadActivityByObjectURI` always finds existing activities via the fast indexed `object_uri = ?` query. It has no `LIKE` fallback on `raw_json` anymore: an unknown object URI returns `(nil, nil)`.
 
 ### Backfill Reply Counts
 
@@ -341,16 +343,14 @@ func (db *DB) MigratePerformanceIndexes() error {
     db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_actor_uri ON activities(actor_uri)`)
 
     // Composite indexes for timeline queries (eliminate full table scans + temp B-tree sorts)
-    db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_relay_timeline
-                ON activities(from_relay, activity_type, local, created_at DESC)
-                WHERE from_relay = 1 AND activity_type = 'Create' AND local = 0`)
     db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_remote_timeline
                 ON activities(activity_type, local, actor_uri, created_at DESC)
                 WHERE activity_type = 'Create' AND local = 0`)
-    db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_global_timeline
-                ON activities(activity_type, local, in_reply_to, created_at DESC)
-                WHERE activity_type = 'Create' AND local = 0`)
     db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_user_created ON notes(user_id, created_at DESC)`)
+
+    // Time-ordered partial indexes pinned with INDEXED BY in the timeline
+    // queries, and removal of obsolete indexes
+    db.ensureTimelineIndexes()
     db.db.Exec(`CREATE INDEX IF NOT EXISTS idx_notes_timeline ON notes(in_reply_to_uri, created_at DESC)`)
 
     // ... also adds in_reply_to, object_url columns + backfills ...
@@ -358,6 +358,67 @@ func (db *DB) MigratePerformanceIndexes() error {
 ```
 
 Can be called separately from main migration for existing databases.
+
+### Timeline Indexes
+
+`ensureTimelineIndexes()` creates the indexes in `timelineIndexes` and drops those in `obsoleteIndexes`:
+
+```go
+var timelineIndexes = []struct{ name, sql string }{
+    {"idx_activities_timeline_top", `CREATE INDEX IF NOT EXISTS idx_activities_timeline_top
+        ON activities(created_at DESC, actor_uri)
+        WHERE activity_type = 'Create' AND local = 0 AND COALESCE(in_reply_to, '') = ''`},
+    {"idx_activities_relay_timeline", `CREATE INDEX IF NOT EXISTS idx_activities_relay_timeline
+        ON activities(from_relay, activity_type, local, created_at DESC)
+        WHERE from_relay = 1 AND activity_type = 'Create' AND local = 0`},
+    {"idx_boosts_remote_timeline", `CREATE INDEX IF NOT EXISTS idx_boosts_remote_timeline
+        ON boosts(created_at DESC)
+        WHERE remote_account_id IS NOT NULL AND remote_account_id != '' AND object_uri IS NOT NULL AND object_uri != ''`},
+    {"idx_boosts_local_timeline", `CREATE INDEX IF NOT EXISTS idx_boosts_local_timeline
+        ON boosts(created_at DESC)
+        WHERE COALESCE(remote_account_id, '') = ''`},
+}
+```
+
+The WHERE clauses must match the filters of the timeline queries word for word (`sqlTopLevelRemoteCreate` in `db/db.go`), otherwise SQLite cannot use the partial index and `INDEXED BY` fails the query.
+
+| Dropped index | Reason |
+|---------------|--------|
+| `idx_activities_uri` | Duplicates the UNIQUE index on `activity_uri` |
+| `idx_activities_processed` | Too unselective to help |
+| `idx_activities_type` | Too unselective to help |
+| `idx_activities_global_timeline` | Made the planner sort every remote post; replaced by `idx_activities_timeline_top` |
+
+---
+
+## One-Time Data Migrations
+
+`RunStartupMigrations()` (`db/schema_migrations.go`) runs the schema steps above on every start. Data migrations run once via `runOnce` / `runOnceTx` and are recorded by name in `schema_migrations`; a failed one is retried on the next start. Names are never renamed or reused.
+
+| Name | Purpose |
+|------|---------|
+| `0001_backfill_activity_object_uris` | Backfill `activities.object_uri` |
+| `0002_backfill_reply_counts` | Backfill reply counts |
+| `0003_fix_orphaned_update_activities` | Convert orphaned Update activities to Create |
+| `0004_seed_default_info_boxes` | Seed default info boxes |
+| `0005_cleanup_foreign_key_orphans` | Remove rows violating foreign keys |
+| `0006_keys_pkcs1_to_pkcs8` | Convert keys from PKCS#1 to PKCS#8 |
+| `0007_duplicate_follows` | Remove duplicate follows |
+| `0008_local_reply_counts` | Fix local reply counts |
+| `0009_backfill_activities_in_reply_to` | Backfill `activities.in_reply_to` |
+| `0010_backfill_activities_object_url` | Backfill `activities.object_url` |
+| `0011_backfill_activities_object_uri` | Backfill missing `object_uri` of Create activities |
+| `0012_incremental_vacuum` | Switch the database to `auto_vacuum=INCREMENTAL` with a full `VACUUM` |
+
+### 0012_incremental_vacuum
+
+Run from `app.Initialize()` via `EnableIncrementalVacuum()` after the startup migrations and the first retention cleanup. SQLite only applies `auto_vacuum=INCREMENTAL` to an existing database during a full `VACUUM`, so the file is rewritten once (`PRAGMA auto_vacuum = INCREMENTAL` and `VACUUM` on the same connection). Skipped if the database already uses incremental mode.
+
+- Needs free disk space about the size of the database
+- Blocks writers while it runs; can take minutes on large databases
+- On failure (e.g. disk full) it is logged and retried on the next start
+
+Afterwards the retention cleanup (`db/retention.go`) releases freed pages with `PRAGMA incremental_vacuum` after each purge.
 
 ---
 
@@ -369,7 +430,8 @@ Can be called separately from main migration for existing databases.
 4. **Backfill data** - Object URIs, reply counts
 5. **Fix data** - Orphaned updates, duplicate usernames
 6. **Seed defaults** - Default info boxes
-7. **FTS5 search index** - Create FTS5 virtual table, lookup table, and backfill
+7. **Performance indexes** - Timeline indexes, drop obsolete indexes
+8. **FTS5 search index** - Create FTS5 virtual table (`prefix='2 3'`), lookup table, and backfill; an existing table without prefix indexes is rebuilt once in place, keeping rowids (`addFTSPrefixIndex`)
 
 ---
 
@@ -410,4 +472,6 @@ Seeded 3 default info boxes
 ## Source Files
 
 - `db/migrations.go` - All migration logic
+- `db/schema_migrations.go` - `RunStartupMigrations()`, `runOnce` / `runOnceTx`, migration names
+- `db/retention.go` - `enableIncrementalVacuum()`, retention cleanup
 - `db/db.go` - RunActivityPubMigrations() entry point

@@ -323,6 +323,8 @@ Creates `~/.config/stegodon/` if it doesn't exist.
 
 Database migrations run automatically on startup.
 
+The first start after upgrading to a version with retention rewrites the database once with a full `VACUUM` (migration `0012_incremental_vacuum`). It needs free disk space about the size of `database.db`, blocks startup while it runs and can take a few minutes on large databases.
+
 ### Data Preservation
 
 All data in `~/.config/stegodon/` is preserved across binary updates:

@@ -19,6 +19,12 @@ All other metadata is stored separately:
 
 This design minimizes memory usage — FTS5 UNINDEXED columns still consume memory in FTS5's internal B-tree, so they were removed entirely.
 
+The table is created with `prefix='2 3'`, which stores prefix indexes for 2- and 3-character prefixes. Every search word runs as a prefix query (`"li"*`, `"lin"*`), and without these indexes such a query scans the whole term list.
+
+```sql
+CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(content, author, tokenize='unicode61', prefix='2 3')
+```
+
 ### Lookup Table
 
 `posts_fts_lookup` maps between source records and FTS5 rowids:
@@ -50,6 +56,7 @@ The FTS index is updated **synchronously** (not in goroutines) on every mutation
 | `UpdateActivity` | Delete + re-insert |
 | `DeleteActivity` | `DeleteFromFTS` |
 | `DeleteRelayActivities` | `DeleteRelayActivitiesFTS` — batch cleanup |
+| Retention cleanup (`db/retention.go`) | Deletes `posts_fts` and `posts_fts_lookup` rows of the purged activities in the same transaction |
 
 Synchronous sync avoids race conditions with in-memory test databases.
 
@@ -62,8 +69,9 @@ Synchronous sync avoids race conditions with in-memory test databases.
 User input is sanitized in `sanitizeFTSQuery()` before being passed to FTS5 MATCH:
 
 1. **Strip operators** — Remove FTS5 special syntax: `AND`, `OR`, `NOT`, `NEAR`, `*`, `"`, `(`, `)`, `^`, `:`
-2. **Wrap tokens** — Each remaining token becomes a prefix query: `"token"*`
-3. **Implicit AND** — Multiple tokens are ANDed: `hello world` → `"hello"* "world"*`
+2. **Skip one-letter tokens** — A one-letter prefix (`"a"*`) matches a large part of the index and is not covered by the prefix index, so it is dropped
+3. **Wrap tokens** — Each remaining token becomes a prefix query: `"token"*`
+4. **Implicit AND** — Multiple tokens are ANDed: `hello world` → `"hello"* "world"*`
 
 ### Search Query
 
@@ -73,17 +81,24 @@ SELECT l.source_id, l.source_type, f.author,
        l.created_at,
        CASE l.source_type WHEN 'note' THEN COALESCE(n.object_uri, '') ... END,
        CASE l.source_type WHEN 'activity' THEN COALESCE(a.object_url, '') ... END
-FROM posts_fts f
-JOIN posts_fts_lookup l ON l.fts_rowid = f.rowid
+FROM (
+    SELECT rid, score FROM (
+        SELECT rowid AS rid, rank AS score FROM posts_fts
+        WHERE posts_fts MATCH ?1
+        ORDER BY rowid DESC LIMIT ?2   -- searchRankWindow = 500 newest matches
+    )
+    ORDER BY score LIMIT ?3            -- maxResults (20)
+) best
+JOIN posts_fts f ON f.rowid = best.rid AND f.posts_fts MATCH ?1
+JOIN posts_fts_lookup l ON l.fts_rowid = best.rid
 LEFT JOIN notes n ON l.source_type = 'note' AND l.source_id = n.id
 LEFT JOIN activities a ON l.source_type = 'activity' AND l.source_id = a.id
-WHERE posts_fts MATCH ?
-ORDER BY rank, l.created_at DESC
-LIMIT 20
+ORDER BY best.score, l.created_at DESC
 ```
 
+- **Rank window** — Only the newest 500 matches (`searchRankWindow`, by rowid) are ranked. Ranking every match made common words slow, because bm25 reads the position lists of all of them
 - `rank` — FTS5 BM25 relevance score (lower = more relevant)
-- `snippet()` — Generates highlighted excerpts with `<<`/`>>` markers
+- `snippet()` — Generated only for the returned rows, with `<<`/`>>` markers
 - LEFT JOINs on primary keys — at most 20 PK lookups (negligible performance impact)
 
 ---
@@ -101,6 +116,8 @@ LIMIT 20
 - **Text input** at the top of the overlay (bubbles/textinput)
 - **Result list** below with snippet preview and author
 - Results display highlighted matches using `<<`/`>>` markers rendered as bold text
+- While a search for the current query is pending (debounce + query), the empty result list shows `searching...` instead of `no results found`
+- Queries shorter than 2 characters clear the results without searching
 
 ### Key Bindings
 
@@ -119,6 +136,8 @@ LIMIT 20
 - **Lazy rendering** — Search overlay View() only computed when `Active == true`
 - **No tea.Batch** — Debounce returns only the tick cmd, not batched with textinput blink
 - **Max 20 results** — Limits query cost
+- **Rank window of 500** — bm25 only scores the newest 500 matches
+- **Prefix index** — `prefix='2 3'` keeps prefix queries from scanning the term list
 
 ---
 
@@ -129,7 +148,8 @@ LIMIT 20
 1. **Schema detection** — Checks if the old 6-column FTS schema is present (via `pragma_table_info`)
 2. **Auto-rebuild** — If old schema detected, drops and recreates tables with slim schema
 3. **Backfill** — If FTS table is empty, backfills from `notes` and `activities`
-4. **Idempotent** — Skips backfill if FTS already populated
+4. **Prefix index** — If `posts_fts` was created without `prefix`, `addFTSPrefixIndex()` rebuilds it once into `posts_fts_new` (copying `rowid, content, author`), drops the old table and renames the new one. Rowids are kept, so `posts_fts_lookup` stays valid
+5. **Idempotent** — Skips backfill if FTS already populated
 
 ---
 
@@ -155,7 +175,8 @@ type SearchResult struct {
 ## Source Files
 
 - `ui/search/search.go` — Search overlay Model, Update, View
-- `db/db.go` — `SearchPosts`, `InsertNoteFTS`, `InsertActivityFTS`, `DeleteFromFTS`, `UpdateNoteFTS`, `sanitizeFTSQuery`
-- `db/migrations.go` — `MigrateFTS5Search`, backfill functions
+- `db/db.go` — `SearchPosts`, `searchRankWindow`, `InsertNoteFTS`, `InsertActivityFTS`, `DeleteFromFTS`, `UpdateNoteFTS`, `sanitizeFTSQuery`
+- `db/migrations.go` — `MigrateFTS5Search`, `addFTSPrefixIndex`, backfill functions
+- `db/retention.go` — FTS cleanup for purged activities
 - `domain/notes.go` — `SearchResult` struct
 - `ui/supertui.go` — Search activation (`/` key), overlay integration
